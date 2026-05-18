@@ -40,7 +40,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "clean": "rm -rf dist",
+    "clean": "rm -rf dist .tsbuildinfo",
     "prepublishOnly": "npm run clean && npm run build",
     "publish:dry": "npm publish --dry-run",
     "release": "npm publish"
