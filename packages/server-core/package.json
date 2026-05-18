@@ -1,0 +1,50 @@
+{
+  "name": "@zykeco/server-core",
+  "version": "0.0.1",
+  "description": "Storage interfaces and shared server-side primitives for Zyke sync servers.",
+  "keywords": [
+    "zyke",
+    "sync",
+    "server"
+  ],
+  "license": "AGPL-3.0-or-later",
+  "author": "P2LS9K GmbH <office@p2ls9k.com>",
+  "homepage": "https://github.com/zykeco/zyke-sync#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zykeco/zyke-sync.git",
+    "directory": "packages/server-core"
+  },
+  "bugs": {
+    "url": "https://github.com/zykeco/zyke-sync/issues"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test",
+    "clean": "rm -rf dist .tsbuildinfo",
+    "prepublishOnly": "npm run clean && npm run build",
+    "publish:dry": "npm publish --dry-run",
+    "release": "npm publish"
+  },
+  "dependencies": {
+    "@zykeco/sync-protocol": "^0.0.1"
+  }
+}
