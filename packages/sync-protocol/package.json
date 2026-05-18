@@ -8,7 +8,7 @@
     "typebox",
     "schema"
   ],
-  "license": "MIT",
+  "license": "AGPL-3.0-or-later",
   "author": "P2LS9K GmbH <office@p2ls9k.com>",
   "homepage": "https://github.com/zykeco/zyke-sync#readme",
   "repository": {
