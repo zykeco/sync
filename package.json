@@ -13,10 +13,36 @@
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "dev": "npm run dev --workspace apps/sync-server"
+    "dev": "npm run dev --workspace apps/sync-server",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "prepare": "husky",
+    "publish:dry": "npm run publish:dry --workspace @zykeco/sync-protocol --workspace @zykeco/server-core --workspace @zykeco/sync-client",
+    "release": "npm run release --workspace @zykeco/sync-protocol --workspace @zykeco/server-core --workspace @zykeco/sync-client"
+  },
+  "lint-staged": {
+    "*.{ts,js,mjs,cjs}": [
+      "eslint --fix",
+      "prettier --write"
+    ],
+    "*.{json,md,yml,yaml}": [
+      "prettier --write"
+    ]
   },
   "devDependencies": {
+    "@commitlint/cli": "^20.4.2",
+    "@commitlint/config-conventional": "^20.4.2",
+    "@types/node": "^24.0.0",
+    "eslint": "^9.18.0",
+    "eslint-config-prettier": "^10.0.0",
+    "eslint-plugin-prettier": "^5.2.0",
+    "globals": "^15.14.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^16.2.7",
+    "prettier": "^3.4.0",
     "typescript": "^6.0.0",
-    "@types/node": "^24.0.0"
+    "typescript-eslint": "^8.20.0"
   }
 }

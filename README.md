@@ -2,13 +2,13 @@
 
 Sync and backup infrastructure for Zyke. Self-hosted, source-available. Home of the sync server, the platform-agnostic sync client, the shared protocol package, and the MCP server that demonstrates Zyke's data-openness promise.
 
-This repo lives outside the mobile app on purpose: protocol, client logic, and server share a tight contract and benefit from moving together. Native platform glue (background tasks, secure storage, on-device encryption) stays in the mobile app and consumes `@zyke/sync-client` as a published package.
+This repo lives outside the mobile app on purpose: protocol, client logic, and server share a tight contract and benefit from moving together. Native platform glue (background tasks, secure storage, on-device encryption) stays in the mobile app and consumes `@zykeco/sync-client` as a published package.
 
 ---
 
 ## Why this exists
 
-Zyke's product principle is **Data Openness over Lock-in**: *"Your body, your data, your choice what to do with it."* This repo is the structural expression of that principle. Anyone can run their own sync server, restore backups to a new device, and connect third-party tools (including an MCP server for LLM agents) to their own data — using the same authentication path everyone else uses.
+Zyke's product principle is **Data Openness over Lock-in**: _"Your body, your data, your choice what to do with it."_ This repo is the structural expression of that principle. Anyone can run their own sync server, restore backups to a new device, and connect third-party tools (including an MCP server for LLM agents) to their own data — using the same authentication path everyone else uses.
 
 ---
 
@@ -16,13 +16,13 @@ Zyke's product principle is **Data Openness over Lock-in**: *"Your body, your da
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                    @zyke/sync-protocol                       │
+│                    @zykeco/sync-protocol                       │
 │   Schemas · API types · Validation · Wire-format contract    │
 └────────────┬──────────────────┬─────────────────┬────────────┘
              │                  │                 │
              ▼                  ▼                 ▼
    ┌──────────────────┐  ┌─────────────┐  ┌──────────────┐
-   │ @zyke/sync-      │  │ @zyke/sync- │  │ @zyke/mcp-   │
+   │ @zykeco/sync-      │  │ @zykeco/sync- │  │ @zykeco/mcp-   │
    │ server           │  │ client      │  │ server       │
    │                  │  │             │  │              │
    │ Two-Secret auth  │  │ Platform-   │  │ Read-only    │
@@ -49,11 +49,12 @@ Zyke's product principle is **Data Openness over Lock-in**: *"Your body, your da
 
 ## Packages
 
-### `@zyke/sync-protocol`
+### `@zykeco/sync-protocol`
 
 The canonical data contract. Versioned carefully — every other package pins against it.
 
 **Contains:**
+
 - Data schemas (HRV, sleep, Body State, scores, baselines, user profile)
 - API request/response types
 - Wire-format validation
@@ -61,17 +62,19 @@ The canonical data contract. Versioned carefully — every other package pins ag
 - Error codes and protocol constants
 
 **Does NOT contain:**
+
 - Encryption primitives (those live in the mobile app — server never sees plaintext)
 - HTTP client code
 - Server runtime code
 
 Published to npm as the public data contract for third-party integrations.
 
-### `@zyke/sync-server`
+### `@zykeco/sync-server`
 
 Self-hosted, source-available. Stateless except for blob storage and a small metadata table.
 
 **Scope (deliberately minimal):**
+
 - Encrypted blob upload/download (server cannot read content)
 - Read-only API over user metrics (consumed by the MCP server, third-party clients)
 - Two-Secret auth model:
@@ -80,11 +83,12 @@ Self-hosted, source-available. Stateless except for blob storage and a small met
 - Docker Compose deploy, single binary or single-file Node/Bun process
 - Single-user by design
 
-### `@zyke/sync-client`
+### `@zykeco/sync-client`
 
 Platform-agnostic TypeScript. Pure logic — no native imports.
 
 **Contains:**
+
 - Sync state machine (idle / syncing / conflict / error states)
 - HTTP client wrapping the protocol
 - Retry and backoff logic
@@ -93,28 +97,29 @@ Platform-agnostic TypeScript. Pure logic — no native imports.
 - Queue persistence interface (consumer provides storage adapter)
 
 **Does NOT contain:**
+
 - Background task scheduling (mobile-side)
 - Secure secret storage (mobile-side, via SecureStore)
 - SQLite or filesystem access (mobile-side)
 - E2EE encryption primitives (mobile-side — client transports pre-encrypted bytes)
 
-The mobile app wraps this with native glue. The boundary keeps `@zyke/sync-client` testable in pure Node and reusable from a future desktop client.
+The mobile app wraps this with native glue. The boundary keeps `@zykeco/sync-client` testable in pure Node and reusable from a future desktop client.
 
-### `@zyke/mcp-server`
+### `@zykeco/mcp-server`
 
 A small MCP server that exposes a user's Zyke data over the read API to LLM agents. The public demonstration of data openness — a working integration that uses only the same Two-Secret auth any third party would use.
 
-Imports `@zyke/sync-protocol` and `@zyke/sync-client` (read-only mode). No special access path.
+Imports `@zykeco/sync-protocol` and `@zykeco/sync-client` (read-only mode). No special access path.
 
 ---
 
 ## Key Architectural Boundaries
 
-**Server never sees plaintext.** Backup blobs are E2EE-encrypted on the device before upload. The server stores opaque encrypted bytes plus metadata (size, content type, timestamps). Encryption primitives live in the mobile app; `@zyke/sync-client` handles transport of already-encrypted bytes.
+**Server never sees plaintext.** Backup blobs are E2EE-encrypted on the device before upload. The server stores opaque encrypted bytes plus metadata (size, content type, timestamps). Encryption primitives live in the mobile app; `@zykeco/sync-client` handles transport of already-encrypted bytes.
 
 **Read API is structured, not encrypted.** The read API surface (HRV, sleep, scores, etc.) is opt-in per metric and stored server-side with encryption-at-rest only. This is a separate trust tier from the E2EE backup — the user activates each metric explicitly. Default: all metrics off.
 
-**Protocol package is the only thing every consumer shares.** Server, client, and MCP server all pin against `@zyke/sync-protocol`. Breaking changes there are coordinated releases.
+**Protocol package is the only thing every consumer shares.** Server, client, and MCP server all pin against `@zykeco/sync-protocol`. Breaking changes there are coordinated releases.
 
 ---
 
@@ -123,10 +128,10 @@ Imports `@zyke/sync-protocol` and `@zyke/sync-client` (read-only mode). No speci
 ```
 zyke-sync/
 ├── packages/
-│   ├── sync-protocol/       # @zyke/sync-protocol
-│   ├── sync-server/         # @zyke/sync-server
-│   ├── sync-client/         # @zyke/sync-client
-│   └── mcp-server/          # @zyke/mcp-server
+│   ├── sync-protocol/       # @zykeco/sync-protocol
+│   ├── sync-server/         # @zykeco/sync-server
+│   ├── sync-client/         # @zykeco/sync-client
+│   └── mcp-server/          # @zykeco/mcp-server
 ├── apps/
 │   └── reference-deploy/    # Docker Compose example for self-hosting
 ├── docs/
@@ -144,10 +149,10 @@ Build tool: pnpm workspaces. Test: vitest. Runtime: Node 22+ / Bun.
 
 ## Status
 
-- [ ] `@zyke/sync-protocol` — schemas drafted
-- [ ] `@zyke/sync-server` — minimal blob storage + read API
-- [ ] `@zyke/sync-client` — state machine + transport
-- [ ] `@zyke/mcp-server` — read-only MCP demo
+- [ ] `@zykeco/sync-protocol` — schemas drafted
+- [ ] `@zykeco/sync-server` — minimal blob storage + read API
+- [ ] `@zykeco/sync-client` — state machine + transport
+- [ ] `@zykeco/mcp-server` — read-only MCP demo
 - [ ] Reference Docker Compose deploy
 - [ ] Self-hosting docs
 
