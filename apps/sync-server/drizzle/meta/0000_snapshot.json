@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "ea449018-ae62-4533-bfca-dbd9db915154",
+  "id": "ea1bdecc-75a2-49a6-813a-475bb9433a7d",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "blobs": {
@@ -135,151 +135,16 @@
     "sleep_sessions": {
       "name": "sleep_sessions",
       "columns": {
-        "type": {
-          "name": "type",
+        "id": {
+          "name": "id",
           "type": "text",
-          "primaryKey": false,
+          "primaryKey": true,
           "notNull": true,
           "autoincrement": false
         },
         "iso_date": {
           "name": "iso_date",
           "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "sleep_onset_s": {
-          "name": "sleep_onset_s",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "wake_time_s": {
-          "name": "wake_time_s",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "total_in_bed_s": {
-          "name": "total_in_bed_s",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "total_sleep_s": {
-          "name": "total_sleep_s",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "waso_s": {
-          "name": "waso_s",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "sleep_efficiency": {
-          "name": "sleep_efficiency",
-          "type": "real",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "restorative_sleep_s": {
-          "name": "restorative_sleep_s",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        },
-        "cycles_json": {
-          "name": "cycles_json",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "binary_model_version": {
-          "name": "binary_model_version",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "stages_model_version": {
-          "name": "stages_model_version",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "is_manual": {
-          "name": "is_manual",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        },
-        "sleep_deficit_s": {
-          "name": "sleep_deficit_s",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "sleep_consistency_pct": {
-          "name": "sleep_consistency_pct",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "sleep_stress_burden": {
-          "name": "sleep_stress_burden",
-          "type": "real",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "sleep_score": {
-          "name": "sleep_score",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "sleep_score_confidence": {
-          "name": "sleep_score_confidence",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "sleep_score_active_components_json": {
-          "name": "sleep_score_active_components_json",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "sleep_score_valid_nights": {
-          "name": "sleep_score_valid_nights",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "created_at_ms": {
-          "name": "created_at_ms",
-          "type": "integer",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
@@ -291,59 +156,56 @@
           "notNull": true,
           "autoincrement": false
         },
+        "deleted_at_ms": {
+          "name": "deleted_at_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "received_at_ms": {
           "name": "received_at_ms",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
+        },
+        "payload_version": {
+          "name": "payload_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 1
+        },
+        "payload": {
+          "name": "payload",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
         }
       },
       "indexes": {
-        "ss_received_at_idx": {
-          "name": "ss_received_at_idx",
-          "columns": [
-            "received_at_ms"
-          ],
-          "isUnique": false
-        },
         "ss_iso_date_idx": {
           "name": "ss_iso_date_idx",
           "columns": [
             "iso_date"
           ],
           "isUnique": false
+        },
+        "ss_received_at_idx": {
+          "name": "ss_received_at_idx",
+          "columns": [
+            "received_at_ms"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "sleep_sessions_type_iso_date_pk": {
-          "columns": [
-            "type",
-            "iso_date"
-          ],
-          "name": "sleep_sessions_type_iso_date_pk"
-        }
-      },
+      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
-      "checkConstraints": {
-        "ss_efficiency_range": {
-          "name": "ss_efficiency_range",
-          "value": "\"sleep_sessions\".\"sleep_efficiency\" >= 0 AND \"sleep_sessions\".\"sleep_efficiency\" <= 1"
-        },
-        "ss_durations_nonneg": {
-          "name": "ss_durations_nonneg",
-          "value": "\"sleep_sessions\".\"total_in_bed_s\" >= 0 AND \"sleep_sessions\".\"total_sleep_s\" >= 0 AND \"sleep_sessions\".\"waso_s\" >= 0"
-        },
-        "ss_wake_after_onset": {
-          "name": "ss_wake_after_onset",
-          "value": "\"sleep_sessions\".\"wake_time_s\" >= \"sleep_sessions\".\"sleep_onset_s\""
-        },
-        "ss_is_manual_bool": {
-          "name": "ss_is_manual_bool",
-          "value": "\"sleep_sessions\".\"is_manual\" IN (0, 1)"
-        }
-      }
+      "checkConstraints": {}
     },
     "weekly_metrics": {
       "name": "weekly_metrics",

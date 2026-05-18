@@ -3,8 +3,8 @@ import type {
   SleepSessionsRangeOptions,
   SleepSessionsStore,
 } from '@zykeco/server-core';
-import type { SleepCycle, SleepSessionRow, SleepSessionWrite } from '@zykeco/sync-protocol';
-import { and, asc, between, eq, gt, sql } from 'drizzle-orm';
+import type { SleepSessionRow, SleepSessionWrite } from '@zykeco/sync-protocol';
+import { and, asc, between, gt, isNull, sql } from 'drizzle-orm';
 
 import type { Db } from '../db/client.js';
 import { sleepSessions } from '../db/schema.js';
@@ -12,31 +12,16 @@ import { sleepSessions } from '../db/schema.js';
 type Row = typeof sleepSessions.$inferSelect;
 
 function rowToWire(r: Row): SleepSessionRow {
-  return {
-    type: r.type,
+  const out: SleepSessionRow = {
+    id: r.id,
     isoDate: r.isoDate,
-    sleepOnsetS: r.sleepOnsetS,
-    wakeTimeS: r.wakeTimeS,
-    totalInBedS: r.totalInBedS,
-    totalSleepS: r.totalSleepS,
-    wasoS: r.wasoS,
-    sleepEfficiency: r.sleepEfficiency,
-    restorativeSleepS: r.restorativeSleepS,
-    cycles: (r.cyclesJson as SleepCycle[]) ?? [],
-    binaryModelVersion: r.binaryModelVersion,
-    stagesModelVersion: r.stagesModelVersion,
-    isManual: r.isManual === 1 ? 1 : 0,
-    sleepDeficitS: r.sleepDeficitS,
-    sleepConsistencyPct: r.sleepConsistencyPct,
-    sleepStressBurden: r.sleepStressBurden,
-    sleepScore: r.sleepScore,
-    sleepScoreConfidence: r.sleepScoreConfidence,
-    sleepScoreActiveComponents: (r.sleepScoreActiveComponentsJson as string[] | null) ?? null,
-    sleepScoreValidNights: r.sleepScoreValidNights,
-    createdAtMs: r.createdAtMs,
     updatedAtMs: r.updatedAtMs,
+    payloadVersion: r.payloadVersion,
+    payload: (r.payload as Record<string, unknown>) ?? {},
     receivedAtMs: r.receivedAtMs,
   };
+  if (r.deletedAtMs !== null) out.deletedAtMs = r.deletedAtMs;
+  return out;
 }
 
 export function createSleepSessionsStore(db: Db): SleepSessionsStore {
@@ -44,58 +29,29 @@ export function createSleepSessionsStore(db: Db): SleepSessionsStore {
     async upsertBatch(rows: readonly SleepSessionWrite[], serverNowMs: number): Promise<number> {
       if (rows.length === 0) return 0;
       const values = rows.map((r) => ({
-        type: r.type,
+        id: r.id,
         isoDate: r.isoDate,
-        sleepOnsetS: r.sleepOnsetS,
-        wakeTimeS: r.wakeTimeS,
-        totalInBedS: r.totalInBedS,
-        totalSleepS: r.totalSleepS,
-        wasoS: r.wasoS,
-        sleepEfficiency: r.sleepEfficiency,
-        restorativeSleepS: r.restorativeSleepS,
-        cyclesJson: r.cycles,
-        binaryModelVersion: r.binaryModelVersion,
-        stagesModelVersion: r.stagesModelVersion,
-        isManual: r.isManual,
-        sleepDeficitS: r.sleepDeficitS,
-        sleepConsistencyPct: r.sleepConsistencyPct,
-        sleepStressBurden: r.sleepStressBurden,
-        sleepScore: r.sleepScore,
-        sleepScoreConfidence: r.sleepScoreConfidence,
-        sleepScoreActiveComponentsJson: r.sleepScoreActiveComponents,
-        sleepScoreValidNights: r.sleepScoreValidNights,
-        createdAtMs: r.createdAtMs,
         updatedAtMs: r.updatedAtMs,
+        deletedAtMs: r.deletedAtMs ?? null,
         receivedAtMs: serverNowMs,
+        payloadVersion: r.payloadVersion,
+        payload: r.payload,
       }));
       await db
         .insert(sleepSessions)
         .values(values)
         .onConflictDoUpdate({
-          target: [sleepSessions.type, sleepSessions.isoDate],
+          target: sleepSessions.id,
           set: {
-            sleepOnsetS: sql`excluded.sleep_onset_s`,
-            wakeTimeS: sql`excluded.wake_time_s`,
-            totalInBedS: sql`excluded.total_in_bed_s`,
-            totalSleepS: sql`excluded.total_sleep_s`,
-            wasoS: sql`excluded.waso_s`,
-            sleepEfficiency: sql`excluded.sleep_efficiency`,
-            restorativeSleepS: sql`excluded.restorative_sleep_s`,
-            cyclesJson: sql`excluded.cycles_json`,
-            binaryModelVersion: sql`excluded.binary_model_version`,
-            stagesModelVersion: sql`excluded.stages_model_version`,
-            isManual: sql`excluded.is_manual`,
-            sleepDeficitS: sql`excluded.sleep_deficit_s`,
-            sleepConsistencyPct: sql`excluded.sleep_consistency_pct`,
-            sleepStressBurden: sql`excluded.sleep_stress_burden`,
-            sleepScore: sql`excluded.sleep_score`,
-            sleepScoreConfidence: sql`excluded.sleep_score_confidence`,
-            sleepScoreActiveComponentsJson: sql`excluded.sleep_score_active_components_json`,
-            sleepScoreValidNights: sql`excluded.sleep_score_valid_nights`,
-            createdAtMs: sql`excluded.created_at_ms`,
+            isoDate: sql`excluded.iso_date`,
             updatedAtMs: sql`excluded.updated_at_ms`,
+            deletedAtMs: sql`excluded.deleted_at_ms`,
             receivedAtMs: sql`excluded.received_at_ms`,
+            payloadVersion: sql`excluded.payload_version`,
+            payload: sql`excluded.payload`,
           },
+          // LWW guard — older writes are ignored.
+          where: sql`excluded.updated_at_ms > ${sleepSessions.updatedAtMs}`,
         });
       return rows.length;
     },
@@ -105,11 +61,7 @@ export function createSleepSessionsStore(db: Db): SleepSessionsStore {
         .select()
         .from(sleepSessions)
         .where(gt(sleepSessions.receivedAtMs, sinceMs))
-        .orderBy(
-          asc(sleepSessions.receivedAtMs),
-          asc(sleepSessions.type),
-          asc(sleepSessions.isoDate),
-        )
+        .orderBy(asc(sleepSessions.receivedAtMs), asc(sleepSessions.id))
         .limit(limit);
       return rows.map(rowToWire);
     },
@@ -117,16 +69,15 @@ export function createSleepSessionsStore(db: Db): SleepSessionsStore {
     async fetchRange({
       fromIso,
       toIso,
-      type,
       limit = 10_000,
     }: SleepSessionsRangeOptions): Promise<SleepSessionRow[]> {
-      const dateClause = between(sleepSessions.isoDate, fromIso, toIso);
-      const where = type ? and(dateClause, eq(sleepSessions.type, type)) : dateClause;
       const rows = await db
         .select()
         .from(sleepSessions)
-        .where(where)
-        .orderBy(asc(sleepSessions.isoDate), asc(sleepSessions.type))
+        .where(
+          and(between(sleepSessions.isoDate, fromIso, toIso), isNull(sleepSessions.deletedAtMs)),
+        )
+        .orderBy(asc(sleepSessions.isoDate), asc(sleepSessions.id))
         .limit(limit);
       return rows.map(rowToWire);
     },
