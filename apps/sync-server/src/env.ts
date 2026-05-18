@@ -1,3 +1,5 @@
+import 'dotenv/config';
+
 export interface Env {
   port: number;
   databaseUrl: string;
