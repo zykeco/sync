@@ -84,6 +84,55 @@ interface SyncData {
 
 Types are re-exported from `@zykeco/sync-protocol`. Empty arrays (or omitted keys) are skipped — no network call is made for that namespace.
 
+#### Sleep sessions: envelope + payload
+
+`sleep_sessions` uses a **schemaless envelope** on the server. Only sync metadata is typed on the wire; the domain shape lives inside `payload`, so the mobile app can evolve fields without a server release.
+
+```ts
+interface SleepSessionWrite {
+  id: string; // client-generated stable id (CUID/UUID)
+  isoDate: string; // YYYY-MM-DD
+  updatedAtMs: number; // last-write-wins clock
+  deletedAtMs?: number | null; // tombstone — null/omitted = live
+  payloadVersion: number; // starts at 1
+  payload: Record<string, unknown>; // owned by the client
+}
+```
+
+Use the `makeSleepSessionWrite()` helper from `@zykeco/sync-protocol` to keep types tight on the client while the wire stays permissive:
+
+```ts
+import { makeSleepSessionWrite } from '@zykeco/sync-protocol';
+
+await client.sync({
+  url,
+  secret,
+  data: {
+    sleepSessions: [
+      makeSleepSessionWrite({
+        id: 'ss_2026-05-17_night',
+        isoDate: '2026-05-17',
+        updatedAtMs: Date.now(),
+        payload: {
+          type: 'night',
+          sleepOnsetS: 1747459200,
+          wakeTimeS: 1747488000,
+          totalInBedS: 28800,
+          totalSleepS: 25200,
+          wasoS: 600,
+          sleepEfficiency: 0.91,
+          // …rest of SleepSessionPayloadV1
+        },
+      }),
+    ],
+  },
+});
+```
+
+Soft-delete by sending the same `id` again with `deletedAtMs` set — peers see the tombstone on the next delta-sync.
+
+The server applies **last-write-wins**: an incoming row with `updatedAtMs <= stored.updatedAtMs` is silently ignored.
+
 #### `PushResult`
 
 ```ts
