@@ -157,3 +157,13 @@ Build tool: pnpm workspaces. Test: vitest. Runtime: Node 22+ / Bun.
 - [ ] Self-hosting docs
 
 Milestone: end-to-end backup + restore from mobile, plus MCP server reading metrics, against a self-hosted instance.
+
+## Releasing
+
+Releases are automated via [Changesets](https://github.com/changesets/changesets). Each publishable package versions independently.
+
+1. Make your change in a feature branch and open a PR.
+2. Run `npx changeset` from the repo root; pick the affected packages and bump severity, write a one-line summary. Commit the generated `.changeset/*.md` file with your PR.
+3. Merge the PR. CI runs lint, typecheck, test, and `publish:dry`.
+4. The **release** workflow opens (or updates) a `chore(release): version packages` PR with the version bumps + changelogs.
+5. Merge that PR. Only changed packages are published to npm (with provenance), Git tags are pushed, and a GitHub Release is created per package.
