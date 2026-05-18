@@ -1,7 +1,24 @@
 {
-  "name": "@zyke/sync-client",
+  "name": "@zykeco/sync-client",
   "version": "0.0.1",
-  "private": true,
+  "description": "Tiny, fetch-based client for pushing data to a Zyke sync server.",
+  "keywords": [
+    "zyke",
+    "sync",
+    "client",
+    "fetch"
+  ],
+  "license": "MIT",
+  "author": "P2LS9K GmbH <office@p2ls9k.com>",
+  "homepage": "https://github.com/zykeco/zyke-sync#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zykeco/zyke-sync.git",
+    "directory": "packages/sync-client"
+  },
+  "bugs": {
+    "url": "https://github.com/zykeco/zyke-sync/issues"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -11,13 +28,30 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test"
+    "test": "vitest run",
+    "clean": "rm -rf dist",
+    "prepublishOnly": "npm run clean && npm run build",
+    "publish:dry": "npm publish --dry-run",
+    "release": "npm publish"
   },
   "dependencies": {
-    "@zyke/sync-protocol": "*"
+    "@sinclair/typebox": "^0.34.0",
+    "@zykeco/sync-protocol": "^0.0.1"
+  },
+  "devDependencies": {
+    "@hono/node-server": "^2.0.2",
+    "hono": "^4.6.0",
+    "vitest": "^3.2.0"
   }
 }
