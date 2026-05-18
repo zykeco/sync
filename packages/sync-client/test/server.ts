@@ -105,21 +105,33 @@ export async function startTestServer(
   });
 
   // Sleep sessions
+  app.get('/v1/sync/sleep-sessions', (c) => {
+    if (!checkAuth(c.req.header('authorization'), 'read'))
+      return c.json({ error: 'unauthorized' }, 401);
+    const since = Number(c.req.query('since') ?? 0);
+    const limit = Number(c.req.query('limit') ?? 100);
+    const rows = store.sleepSessions.filter((r) => r.receivedAtMs > since).slice(0, limit);
+    return c.json({ rows, serverNowMs: Date.now() });
+  });
   app.post('/v1/sync/sleep-sessions/batch', async (c) => {
     if (!checkAuth(c.req.header('authorization'), 'write'))
       return c.json({ error: 'unauthorized' }, 401);
     if (opts.batchDelayMs) await new Promise((r) => setTimeout(r, opts.batchDelayMs));
     const body = (await c.req.json()) as { rows: SleepSessionWrite[] };
     const now = Date.now();
+    let written = 0;
     for (const w of body.rows) {
-      const idx = store.sleepSessions.findIndex(
-        (r) => r.type === w.type && r.isoDate === w.isoDate,
-      );
-      const row: SleepSessionRow = { ...w, receivedAtMs: now };
-      if (idx >= 0) store.sleepSessions[idx] = row;
-      else store.sleepSessions.push(row);
+      const idx = store.sleepSessions.findIndex((r) => r.id === w.id);
+      if (idx >= 0) {
+        // LWW guard
+        if (w.updatedAtMs <= store.sleepSessions[idx]!.updatedAtMs) continue;
+        store.sleepSessions[idx] = { ...w, receivedAtMs: now };
+      } else {
+        store.sleepSessions.push({ ...w, receivedAtMs: now });
+      }
+      written++;
     }
-    return c.json({ written: body.rows.length, serverNowMs: now });
+    return c.json({ written, serverNowMs: now });
   });
 
   return new Promise<TestServer>((resolve) => {
@@ -167,28 +179,23 @@ export function sampleWeeklyMetric(overrides: Partial<WeeklyMetricWrite> = {}): 
 export function sampleSleepSession(overrides: Partial<SleepSessionWrite> = {}): SleepSessionWrite {
   const now = Date.now();
   return {
-    type: 'night',
+    id: `ss_${overrides.isoDate ?? '2026-05-17'}_night`,
     isoDate: '2026-05-17',
-    sleepOnsetS: Math.floor(now / 1000) - 8 * 3600,
-    wakeTimeS: Math.floor(now / 1000),
-    totalInBedS: 8 * 3600,
-    totalSleepS: 7 * 3600,
-    wasoS: 600,
-    sleepEfficiency: 0.9,
-    restorativeSleepS: 3 * 3600,
-    cycles: [],
-    binaryModelVersion: null,
-    stagesModelVersion: null,
-    isManual: 0,
-    sleepDeficitS: null,
-    sleepConsistencyPct: null,
-    sleepStressBurden: null,
-    sleepScore: null,
-    sleepScoreConfidence: null,
-    sleepScoreActiveComponents: null,
-    sleepScoreValidNights: null,
-    createdAtMs: now,
     updatedAtMs: now,
+    payloadVersion: 1,
+    payload: {
+      type: 'night',
+      sleepOnsetS: Math.floor(now / 1000) - 8 * 3600,
+      wakeTimeS: Math.floor(now / 1000),
+      totalInBedS: 8 * 3600,
+      totalSleepS: 7 * 3600,
+      wasoS: 600,
+      sleepEfficiency: 0.9,
+      restorativeSleepS: 3 * 3600,
+      cycles: [],
+      isManual: 0,
+      createdAtMs: now,
+    },
     ...overrides,
   };
 }

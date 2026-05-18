@@ -1,4 +1,4 @@
-import type { SleepSessionRow, SleepSessionType, SleepSessionWrite } from '@zykeco/sync-protocol';
+import type { SleepSessionRow, SleepSessionWrite } from '@zykeco/sync-protocol';
 
 export interface SleepSessionsListOptions {
   sinceMs: number;
@@ -8,7 +8,6 @@ export interface SleepSessionsListOptions {
 export interface SleepSessionsRangeOptions {
   fromIso: string;
   toIso: string;
-  type?: SleepSessionType;
   limit?: number;
 }
 

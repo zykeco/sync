@@ -157,6 +157,34 @@ describe('createSyncClient', () => {
     }
   });
 
+  it('sleep session LWW: older updatedAtMs does not overwrite newer row', async () => {
+    const client = createSyncClient();
+    const id = 'ss_lww_test';
+    const isoDate = '2026-05-17';
+    const newer = sampleSleepSession({ id, isoDate, updatedAtMs: 2000 });
+    const older = sampleSleepSession({ id, isoDate, updatedAtMs: 1000 });
+    await client.sync({ url: srv.url, secret: srv.writeSecret, data: { sleepSessions: [newer] } });
+    await client.sync({ url: srv.url, secret: srv.writeSecret, data: { sleepSessions: [older] } });
+    expect(srv.store.sleepSessions).toHaveLength(1);
+    expect(srv.store.sleepSessions[0]!.updatedAtMs).toBe(2000);
+  });
+
+  it('sleep session tombstone propagates through fetchSince', async () => {
+    const client = createSyncClient();
+    const id = 'ss_tombstone_test';
+    const isoDate = '2026-05-17';
+    const live = sampleSleepSession({ id, isoDate, updatedAtMs: 1000 });
+    const tombstone = sampleSleepSession({ id, isoDate, updatedAtMs: 2000, deletedAtMs: 2000 });
+    await client.sync({ url: srv.url, secret: srv.writeSecret, data: { sleepSessions: [live] } });
+    await client.sync({
+      url: srv.url,
+      secret: srv.writeSecret,
+      data: { sleepSessions: [tombstone] },
+    });
+    expect(srv.store.sleepSessions).toHaveLength(1);
+    expect(srv.store.sleepSessions[0]!.deletedAtMs).toBe(2000);
+  });
+
   it('weekly metric round-trips', async () => {
     const client = createSyncClient();
     const result = await client.sync({
