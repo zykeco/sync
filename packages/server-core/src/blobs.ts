@@ -1,4 +1,4 @@
-import type { BlobMetadata } from '@zyke/sync-protocol';
+import type { BlobMetadata } from '@zykeco/sync-protocol';
 
 export interface BlobStore {
   put(id: string, bytes: Uint8Array, contentType: string): Promise<BlobMetadata>;
