@@ -172,6 +172,26 @@ interface PushResult {
 
 `stored[namespace]` and `deleted[namespace]` are the **ids** the server accepted (idempotent — duplicates are deduped).
 
+### `client.wipe(options): Promise<WipeResult>`
+
+**Destructive.** Deletes every row in `dailyMetrics`, `weeklyMetrics`, and `sleepSessions` on the server. Requires the write secret. The client sends the protocol-defined confirmation token (`"wipe-all-data"`) in the body so that accidental requests via curl/fetch are rejected by the server.
+
+| Option       | Type                                 | Required | Description                            |
+| ------------ | ------------------------------------ | -------- | -------------------------------------- |
+| `url`        | `string`                             | yes      | Base URL of the sync server.           |
+| `secret`     | `string`                             | yes      | Write-secret configured on the server. |
+| `onProgress` | `(event: SyncProgressEvent) => void` | no       | Emits `wiping` / `wiped` phases.       |
+
+```ts
+const { wiped, serverNowMs } = await client.wipe({
+  url: 'https://sync.example.com',
+  secret: process.env.SYNC_SECRET!,
+});
+// wiped === { dailyMetrics: 2, weeklyMetrics: 1, sleepSessions: 3 }
+```
+
+`client.sync()` and `client.wipe()` share the same serialization queue, so a wipe issued while a sync is in flight waits for the sync to settle (and vice versa).
+
 ### `client.state`
 
 Readonly snapshot: `'idle' | 'verifying' | 'authenticating' | 'syncing' | 'ready' | 'error'`. Useful for UI indicators.

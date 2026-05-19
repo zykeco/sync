@@ -139,6 +139,25 @@ export async function startTestServer(
     return c.json({ deleted: body.ids, serverNowMs: Date.now() });
   });
 
+  // Wipe
+  app.post('/v1/sync/wipe', async (c) => {
+    if (!checkAuth(c.req.header('authorization'), 'write'))
+      return c.json({ error: 'unauthorized' }, 401);
+    const body = (await c.req.json()) as { confirm?: string };
+    if (body.confirm !== 'wipe-all-data') {
+      return c.json({ code: 'bad_request', message: 'invalid confirm token' }, 400);
+    }
+    const wiped = {
+      dailyMetrics: store.dailyMetrics.length,
+      weeklyMetrics: store.weeklyMetrics.length,
+      sleepSessions: store.sleepSessions.length,
+    };
+    store.dailyMetrics.length = 0;
+    store.weeklyMetrics.length = 0;
+    store.sleepSessions.length = 0;
+    return c.json({ wiped, serverNowMs: Date.now() });
+  });
+
   return new Promise<TestServer>((resolve) => {
     const server: ServerType = serve({ fetch: app.fetch, port: 0 }, (info) => {
       const url = `http://127.0.0.1:${info.port}`;

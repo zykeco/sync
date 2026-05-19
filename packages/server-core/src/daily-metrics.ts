@@ -5,4 +5,6 @@ export interface DailyMetricsStore {
   upsertBatch(rows: readonly DailyMetricWrite[], serverNowMs: number): Promise<number[]>;
   /** Hard-deletes rows by id. Missing ids are silent successes. Returns ids processed. */
   deleteBatch(ids: readonly number[]): Promise<number[]>;
+  /** Hard-deletes every row in the namespace. Returns the count deleted. */
+  wipeAll(): Promise<number>;
 }

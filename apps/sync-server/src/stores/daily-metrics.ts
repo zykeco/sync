@@ -40,5 +40,10 @@ export function createDailyMetricsStore(db: Db): DailyMetricsStore {
       await db.delete(dailyMetrics).where(inArray(dailyMetrics.id, [...ids]));
       return [...ids];
     },
+
+    async wipeAll(): Promise<number> {
+      const result = await db.delete(dailyMetrics);
+      return result.rowsAffected;
+    },
   };
 }

@@ -206,6 +206,34 @@ describe('createSyncClient', () => {
     expect(lastBatch).toBeGreaterThan(lastDelete);
   });
 
+  it('wipe deletes every row across all namespaces', async () => {
+    const client = createSyncClient();
+    await client.sync({
+      url: srv.url,
+      secret: srv.writeSecret,
+      data: {
+        dailyMetrics: [sampleDailyMetric(), sampleDailyMetric()],
+        weeklyMetrics: [sampleWeeklyMetric()],
+        sleepSessions: [sampleSleepSession(), sampleSleepSession(), sampleSleepSession()],
+      },
+    });
+    expect(srv.store.dailyMetrics.length).toBe(2);
+
+    const result = await client.wipe({ url: srv.url, secret: srv.writeSecret });
+    expect(result.wiped).toEqual({ dailyMetrics: 2, weeklyMetrics: 1, sleepSessions: 3 });
+    expect(srv.store.dailyMetrics).toHaveLength(0);
+    expect(srv.store.weeklyMetrics).toHaveLength(0);
+    expect(srv.store.sleepSessions).toHaveLength(0);
+  });
+
+  it('wipe rejects without write secret', async () => {
+    const client = createSyncClient();
+    await expect(client.wipe({ url: srv.url, secret: 'nope' })).rejects.toMatchObject({
+      code: 'unauthorized',
+      status: 401,
+    });
+  });
+
   it('deleting a non-existent id is silently ok', async () => {
     const client = createSyncClient();
     const result = await client.sync({

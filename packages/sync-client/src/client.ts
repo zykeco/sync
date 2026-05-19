@@ -9,6 +9,7 @@ import {
   type SyncDeletions,
 } from './push.js';
 import { verifyServer } from './setup.js';
+import { wipeAll, type WipeResult } from './wipe.js';
 
 export type SyncState = 'idle' | 'verifying' | 'authenticating' | 'syncing' | 'ready' | 'error';
 
@@ -16,6 +17,8 @@ export type SyncProgressEvent =
   | { phase: 'verifying' }
   | { phase: 'authenticating' }
   | PushProgress
+  | { phase: 'wiping' }
+  | { phase: 'wiped'; wiped: WipeResult['wiped'] }
   | { phase: 'done'; stored: PushResult['stored']; deleted: PushResult['deleted'] };
 
 export interface SyncOptions {
@@ -30,6 +33,13 @@ export interface SyncOptions {
   onProgress?: (event: SyncProgressEvent) => void;
 }
 
+export interface WipeOptions {
+  url: string;
+  secret?: string;
+  token?: string;
+  onProgress?: (event: SyncProgressEvent) => void;
+}
+
 export interface CreateSyncClientOptions {
   fetch?: FetchAdapter;
 }
@@ -37,6 +47,11 @@ export interface CreateSyncClientOptions {
 export interface SyncClient {
   readonly state: SyncState;
   sync(options: SyncOptions): Promise<PushResult>;
+  /**
+   * Destructive: deletes every row in dailyMetrics, weeklyMetrics, and
+   * sleepSessions on the server. Requires the write secret.
+   */
+  wipe(options: WipeOptions): Promise<WipeResult>;
 }
 
 export function createSyncClient(options: CreateSyncClientOptions = {}): SyncClient {
@@ -51,7 +66,7 @@ export function createSyncClient(options: CreateSyncClientOptions = {}): SyncCli
     return url.replace(/\/$/, '');
   }
 
-  async function doSync(opts: SyncOptions): Promise<PushResult> {
+  function resolveCredential(opts: { secret?: string; token?: string }): string {
     if (opts.token !== undefined && opts.secret === undefined) {
       throw new SyncClientError({
         code: 'unauthorized',
@@ -65,25 +80,45 @@ export function createSyncClient(options: CreateSyncClientOptions = {}): SyncCli
         message: '`secret` is required.',
       });
     }
+    return credential;
+  }
+
+  async function ensureHandshake(
+    baseUrl: string,
+    credential: string,
+    onProgress?: (event: SyncProgressEvent) => void,
+  ): Promise<void> {
+    if (lastUrl !== baseUrl) {
+      state = 'verifying';
+      onProgress?.({ phase: 'verifying' });
+      await verifyServer(fetchAdapter, baseUrl);
+      lastUrl = baseUrl;
+      lastCredential = null;
+    }
+    if (lastCredential !== credential) {
+      state = 'authenticating';
+      onProgress?.({ phase: 'authenticating' });
+      await verifyCredential(fetchAdapter, baseUrl, credential);
+      lastCredential = credential;
+    }
+  }
+
+  function wrapError(err: unknown): never {
+    state = 'error';
+    if (err instanceof SyncClientError) throw err;
+    throw new SyncClientError({
+      code: 'fetch_failed',
+      message: err instanceof Error ? err.message : String(err),
+      cause: err,
+    });
+  }
+
+  async function doSync(opts: SyncOptions): Promise<PushResult> {
+    const credential = resolveCredential(opts);
     const baseUrl = normalizeUrl(opts.url);
 
     try {
-      if (lastUrl !== baseUrl) {
-        state = 'verifying';
-        opts.onProgress?.({ phase: 'verifying' });
-        await verifyServer(fetchAdapter, baseUrl);
-        lastUrl = baseUrl;
-        // url changed → must re-auth too
-        lastCredential = null;
-      }
-
-      if (lastCredential !== credential) {
-        state = 'authenticating';
-        opts.onProgress?.({ phase: 'authenticating' });
-        await verifyCredential(fetchAdapter, baseUrl, credential);
-        lastCredential = credential;
-      }
-
+      await ensureHandshake(baseUrl, credential, opts.onProgress);
       state = 'syncing';
       const result = await pushAll(
         fetchAdapter,
@@ -93,43 +128,62 @@ export function createSyncClient(options: CreateSyncClientOptions = {}): SyncCli
         opts.deletions ?? {},
         (e) => opts.onProgress?.(e),
       );
-
       state = 'ready';
       opts.onProgress?.({ phase: 'done', stored: result.stored, deleted: result.deleted });
       return result;
     } catch (err) {
-      state = 'error';
-      if (err instanceof SyncClientError) throw err;
-      throw new SyncClientError({
-        code: 'fetch_failed',
-        message: err instanceof Error ? err.message : String(err),
-        cause: err,
-      });
+      wrapError(err);
     }
+  }
+
+  async function doWipe(opts: WipeOptions): Promise<WipeResult> {
+    const credential = resolveCredential(opts);
+    const baseUrl = normalizeUrl(opts.url);
+
+    try {
+      await ensureHandshake(baseUrl, credential, opts.onProgress);
+      state = 'syncing';
+      opts.onProgress?.({ phase: 'wiping' });
+      const result = await wipeAll(fetchAdapter, baseUrl, credential);
+      state = 'ready';
+      opts.onProgress?.({ phase: 'wiped', wiped: result.wiped });
+      return result;
+    } catch (err) {
+      wrapError(err);
+    }
+  }
+
+  function serialize<T>(run: () => Promise<T>): Promise<T> {
+    const prior = inflight;
+    const next: Promise<T> = (async () => {
+      if (prior) {
+        try {
+          await prior;
+        } catch {
+          // prior failure doesn't block subsequent calls
+        }
+      }
+      return run();
+    })();
+    inflight = next;
+    return (async () => {
+      try {
+        return await next;
+      } finally {
+        if (inflight === next) inflight = null;
+      }
+    })();
   }
 
   return {
     get state() {
       return state;
     },
-    async sync(opts: SyncOptions): Promise<PushResult> {
-      const prior = inflight;
-      const run: Promise<PushResult> = (async () => {
-        if (prior) {
-          try {
-            await prior;
-          } catch {
-            // prior failure doesn't block subsequent calls
-          }
-        }
-        return doSync(opts);
-      })();
-      inflight = run;
-      try {
-        return await run;
-      } finally {
-        if (inflight === run) inflight = null;
-      }
+    sync(opts: SyncOptions): Promise<PushResult> {
+      return serialize(() => doSync(opts));
+    },
+    wipe(opts: WipeOptions): Promise<WipeResult> {
+      return serialize(() => doWipe(opts));
     },
   };
 }
