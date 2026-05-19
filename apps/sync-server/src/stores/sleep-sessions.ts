@@ -37,5 +37,10 @@ export function createSleepSessionsStore(db: Db): SleepSessionsStore {
       await db.delete(sleepSessions).where(inArray(sleepSessions.id, [...ids]));
       return [...ids];
     },
+
+    async wipeAll(): Promise<number> {
+      const result = await db.delete(sleepSessions);
+      return result.rowsAffected;
+    },
   };
 }

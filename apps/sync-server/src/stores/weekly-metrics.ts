@@ -39,5 +39,10 @@ export function createWeeklyMetricsStore(db: Db): WeeklyMetricsStore {
       await db.delete(weeklyMetrics).where(inArray(weeklyMetrics.id, [...ids]));
       return [...ids];
     },
+
+    async wipeAll(): Promise<number> {
+      const result = await db.delete(weeklyMetrics);
+      return result.rowsAffected;
+    },
   };
 }
