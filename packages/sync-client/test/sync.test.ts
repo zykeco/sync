@@ -34,7 +34,10 @@ describe('createSyncClient', () => {
     expect(result.deleted).toEqual({ dailyMetrics: [], weeklyMetrics: [], sleepSessions: [] });
     expect(events.map((e) => e.phase)).toEqual(['verifying', 'authenticating', 'done']);
 
-    expect(srv.requests.filter((r) => r.path.endsWith('/batch'))).toHaveLength(0);
+    // auth probe is one empty batch; no rows written
+    expect(srv.store.dailyMetrics).toHaveLength(0);
+    expect(srv.store.weeklyMetrics).toHaveLength(0);
+    expect(srv.store.sleepSessions).toHaveLength(0);
   });
 
   it('single-namespace push writes to server and returns stored ids', async () => {
@@ -138,8 +141,9 @@ describe('createSyncClient', () => {
 
       await Promise.all([a, b]);
 
+      // 1 auth probe (warmup) + 2 data pushes
       const batchReqs = slow.requests.filter((r) => r.path.endsWith('/daily-metrics/batch'));
-      expect(batchReqs).toHaveLength(2);
+      expect(batchReqs).toHaveLength(3);
       expect(slow.store.dailyMetrics).toHaveLength(2);
     } finally {
       await slow.close();

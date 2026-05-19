@@ -1,12 +1,4 @@
-import {
-  blob,
-  index,
-  integer,
-  real,
-  sqliteTable,
-  text,
-  uniqueIndex,
-} from 'drizzle-orm/sqlite-core';
+import { blob, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 export const blobs = sqliteTable('blobs', {
   id: text('id').primaryKey(),
@@ -29,8 +21,6 @@ export const dailyMetrics = sqliteTable(
     updatedAt: integer('updated_at').notNull(),
   },
   (t) => ({
-    updatedAtIdx: index('dm_updated_at_idx').on(t.updatedAt),
-    metricDateIdx: index('dm_metric_date_idx').on(t.metricKey, t.isoDate),
     naturalKey: uniqueIndex('dm_natural_key_idx').on(t.isoDate, t.metricKey),
   }),
 );
@@ -46,23 +36,14 @@ export const weeklyMetrics = sqliteTable(
     updatedAt: integer('updated_at').notNull(),
   },
   (t) => ({
-    updatedAtIdx: index('wm_updated_at_idx').on(t.updatedAt),
-    metricWeekIdx: index('wm_metric_week_idx').on(t.metricKey, t.weekStartIsoDate),
     naturalKey: uniqueIndex('wm_natural_key_idx').on(t.weekStartIsoDate, t.metricKey),
   }),
 );
 
-export const sleepSessions = sqliteTable(
-  'sleep_sessions',
-  {
-    id: integer('id').primaryKey({ autoIncrement: false }),
-    isoDate: text('iso_date').notNull(),
-    updatedAt: integer('updated_at').notNull(),
-    payloadVersion: integer('payload_version').notNull().default(1),
-    payload: text('payload', { mode: 'json' }).notNull(),
-  },
-  (t) => ({
-    isoDateIdx: index('ss_iso_date_idx').on(t.isoDate),
-    updatedAtIdx: index('ss_updated_at_idx').on(t.updatedAt),
-  }),
-);
+export const sleepSessions = sqliteTable('sleep_sessions', {
+  id: integer('id').primaryKey({ autoIncrement: false }),
+  isoDate: text('iso_date').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+  payloadVersion: integer('payload_version').notNull().default(1),
+  payload: text('payload', { mode: 'json' }).notNull(),
+});

@@ -3,7 +3,7 @@ import { DailyMetricsBatchWrite, DeletionsBatchWrite } from '@zykeco/sync-protoc
 import { Hono } from 'hono';
 
 import { requireAuth } from './auth.js';
-import { parseJsonBody, parseRange, parseSinceLimit } from './validate.js';
+import { parseJsonBody } from './validate.js';
 
 export function dailyMetricsRoutes(store: DailyMetricsStore, auth: AuthConfig): Hono {
   const app = new Hono();
@@ -21,26 +21,6 @@ export function dailyMetricsRoutes(store: DailyMetricsStore, auth: AuthConfig): 
     if (body instanceof Response) return body;
     const deleted = await store.deleteBatch(body.ids);
     return c.json({ deleted, serverNowMs: Date.now() });
-  });
-
-  app.get('/', requireAuth('read', auth), async (c) => {
-    const parsed = parseSinceLimit(c);
-    if (parsed instanceof Response) return parsed;
-    const rows = await store.fetchSince(parsed);
-    return c.json({ rows, serverNowMs: Date.now() });
-  });
-
-  app.get('/range', requireAuth('read', auth), async (c) => {
-    const parsed = parseRange(c);
-    if (parsed instanceof Response) return parsed;
-    const metric = c.req.query('metric');
-    const rows = await store.fetchRange({
-      fromIso: parsed.fromIso,
-      toIso: parsed.toIso,
-      limit: parsed.limit,
-      ...(metric ? { metricKey: metric } : {}),
-    });
-    return c.json({ rows, serverNowMs: Date.now() });
   });
 
   return app;

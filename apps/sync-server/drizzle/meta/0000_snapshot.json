@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "28dd768b-f3ea-4ac7-9dea-be518ad48aac",
+  "id": "7332e603-568e-4e8d-8ed3-8dbf585e13f3",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "blobs": {
@@ -103,21 +103,6 @@
         }
       },
       "indexes": {
-        "dm_updated_at_idx": {
-          "name": "dm_updated_at_idx",
-          "columns": [
-            "updated_at"
-          ],
-          "isUnique": false
-        },
-        "dm_metric_date_idx": {
-          "name": "dm_metric_date_idx",
-          "columns": [
-            "metric_key",
-            "iso_date"
-          ],
-          "isUnique": false
-        },
         "dm_natural_key_idx": {
           "name": "dm_natural_key_idx",
           "columns": [
@@ -172,22 +157,7 @@
           "autoincrement": false
         }
       },
-      "indexes": {
-        "ss_iso_date_idx": {
-          "name": "ss_iso_date_idx",
-          "columns": [
-            "iso_date"
-          ],
-          "isUnique": false
-        },
-        "ss_updated_at_idx": {
-          "name": "ss_updated_at_idx",
-          "columns": [
-            "updated_at"
-          ],
-          "isUnique": false
-        }
-      },
+      "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
@@ -240,21 +210,6 @@
         }
       },
       "indexes": {
-        "wm_updated_at_idx": {
-          "name": "wm_updated_at_idx",
-          "columns": [
-            "updated_at"
-          ],
-          "isUnique": false
-        },
-        "wm_metric_week_idx": {
-          "name": "wm_metric_week_idx",
-          "columns": [
-            "metric_key",
-            "week_start_iso_date"
-          ],
-          "isUnique": false
-        },
         "wm_natural_key_idx": {
           "name": "wm_natural_key_idx",
           "columns": [

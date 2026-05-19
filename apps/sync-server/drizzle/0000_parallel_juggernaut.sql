@@ -16,8 +16,6 @@ CREATE TABLE `daily_metrics` (
 	`updated_at` integer NOT NULL
 );
 --> statement-breakpoint
-CREATE INDEX `dm_updated_at_idx` ON `daily_metrics` (`updated_at`);--> statement-breakpoint
-CREATE INDEX `dm_metric_date_idx` ON `daily_metrics` (`metric_key`,`iso_date`);--> statement-breakpoint
 CREATE UNIQUE INDEX `dm_natural_key_idx` ON `daily_metrics` (`iso_date`,`metric_key`);--> statement-breakpoint
 CREATE TABLE `sleep_sessions` (
 	`id` integer PRIMARY KEY NOT NULL,
@@ -27,8 +25,6 @@ CREATE TABLE `sleep_sessions` (
 	`payload` text NOT NULL
 );
 --> statement-breakpoint
-CREATE INDEX `ss_iso_date_idx` ON `sleep_sessions` (`iso_date`);--> statement-breakpoint
-CREATE INDEX `ss_updated_at_idx` ON `sleep_sessions` (`updated_at`);--> statement-breakpoint
 CREATE TABLE `weekly_metrics` (
 	`id` integer PRIMARY KEY NOT NULL,
 	`week_start_iso_date` text NOT NULL,
@@ -38,6 +34,4 @@ CREATE TABLE `weekly_metrics` (
 	`updated_at` integer NOT NULL
 );
 --> statement-breakpoint
-CREATE INDEX `wm_updated_at_idx` ON `weekly_metrics` (`updated_at`);--> statement-breakpoint
-CREATE INDEX `wm_metric_week_idx` ON `weekly_metrics` (`metric_key`,`week_start_iso_date`);--> statement-breakpoint
 CREATE UNIQUE INDEX `wm_natural_key_idx` ON `weekly_metrics` (`week_start_iso_date`,`metric_key`);

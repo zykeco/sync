@@ -45,9 +45,6 @@ export type SleepSessionEnvelope = Static<typeof SleepSessionEnvelope>;
 export const SleepSessionWrite = SleepSessionEnvelope;
 export type SleepSessionWrite = Static<typeof SleepSessionWrite>;
 
-export const SleepSessionRow = SleepSessionEnvelope;
-export type SleepSessionRow = Static<typeof SleepSessionRow>;
-
 // Client-side helper describing the current (v1) payload shape. Documentation /
 // type-narrowing only — the wire deliberately accepts arbitrary payload keys.
 export const SleepSessionPayloadV1 = Type.Object(
@@ -100,9 +97,3 @@ export type SleepSessionsBatchWrite = Static<typeof SleepSessionsBatchWrite>;
 
 export const SleepSessionsBatchAck = BatchAck;
 export type SleepSessionsBatchAck = Static<typeof SleepSessionsBatchAck>;
-
-export const SleepSessionsListResponse = Type.Object({
-  rows: Type.Array(SleepSessionRow),
-  serverNowMs: Type.Integer(),
-});
-export type SleepSessionsListResponse = Static<typeof SleepSessionsListResponse>;

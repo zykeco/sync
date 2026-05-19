@@ -1,10 +1,6 @@
-import type {
-  WeeklyMetricsListOptions,
-  WeeklyMetricsRangeOptions,
-  WeeklyMetricsStore,
-} from '@zykeco/server-core';
-import type { WeeklyMetricRow, WeeklyMetricWrite } from '@zykeco/sync-protocol';
-import { and, asc, between, eq, gt, inArray, sql } from 'drizzle-orm';
+import type { WeeklyMetricsStore } from '@zykeco/server-core';
+import type { WeeklyMetricWrite } from '@zykeco/sync-protocol';
+import { inArray, sql } from 'drizzle-orm';
 
 import type { Db } from '../db/client.js';
 import { weeklyMetrics } from '../db/schema.js';
@@ -42,33 +38,6 @@ export function createWeeklyMetricsStore(db: Db): WeeklyMetricsStore {
       if (ids.length === 0) return [];
       await db.delete(weeklyMetrics).where(inArray(weeklyMetrics.id, [...ids]));
       return [...ids];
-    },
-
-    async fetchSince({ sinceMs, limit }: WeeklyMetricsListOptions): Promise<WeeklyMetricRow[]> {
-      return db
-        .select()
-        .from(weeklyMetrics)
-        .where(gt(weeklyMetrics.updatedAt, sinceMs))
-        .orderBy(asc(weeklyMetrics.updatedAt), asc(weeklyMetrics.id))
-        .limit(limit);
-    },
-
-    async fetchRange({
-      fromIso,
-      toIso,
-      metricKey,
-      limit = 10_000,
-    }: WeeklyMetricsRangeOptions): Promise<WeeklyMetricRow[]> {
-      const dateClause = between(weeklyMetrics.weekStartIsoDate, fromIso, toIso);
-      const where = metricKey
-        ? and(dateClause, eq(weeklyMetrics.metricKey, metricKey))
-        : dateClause;
-      return db
-        .select()
-        .from(weeklyMetrics)
-        .where(where)
-        .orderBy(asc(weeklyMetrics.weekStartIsoDate), asc(weeklyMetrics.metricKey))
-        .limit(limit);
     },
   };
 }
