@@ -1,13 +1,6 @@
 import { serve, type ServerType } from '@hono/node-server';
 import { Hono } from 'hono';
-import type {
-  DailyMetricRow,
-  DailyMetricWrite,
-  SleepSessionRow,
-  SleepSessionWrite,
-  WeeklyMetricRow,
-  WeeklyMetricWrite,
-} from '@zykeco/sync-protocol';
+import type { DailyMetricWrite, SleepSessionWrite, WeeklyMetricWrite } from '@zykeco/sync-protocol';
 
 export interface TestServer {
   url: string;
@@ -17,9 +10,9 @@ export interface TestServer {
   /** Recorded request log: one entry per inbound HTTP call. */
   requests: { method: string; path: string; auth: string | null }[];
   store: {
-    dailyMetrics: DailyMetricRow[];
-    weeklyMetrics: WeeklyMetricRow[];
-    sleepSessions: SleepSessionRow[];
+    dailyMetrics: DailyMetricWrite[];
+    weeklyMetrics: WeeklyMetricWrite[];
+    sleepSessions: SleepSessionWrite[];
   };
 }
 
@@ -61,29 +54,30 @@ export async function startTestServer(
   app.get('/v1/health', (c) => c.json({ ok: true }));
 
   // Daily metrics
-  app.get('/v1/sync/daily-metrics', (c) => {
-    if (!checkAuth(c.req.header('authorization'), 'read'))
-      return c.json({ error: 'unauthorized' }, 401);
-    const since = Number(c.req.query('since') ?? 0);
-    const limit = Number(c.req.query('limit') ?? 100);
-    const rows = store.dailyMetrics.filter((r) => r.receivedAtMs > since).slice(0, limit);
-    return c.json({ rows, serverNowMs: Date.now() });
-  });
   app.post('/v1/sync/daily-metrics/batch', async (c) => {
     if (!checkAuth(c.req.header('authorization'), 'write'))
       return c.json({ error: 'unauthorized' }, 401);
     if (opts.batchDelayMs) await new Promise((r) => setTimeout(r, opts.batchDelayMs));
     const body = (await c.req.json()) as { rows: DailyMetricWrite[] };
     const now = Date.now();
+    const stored: number[] = [];
     for (const w of body.rows) {
-      const idx = store.dailyMetrics.findIndex(
-        (r) => r.isoDate === w.isoDate && r.metricKey === w.metricKey,
-      );
-      const row: DailyMetricRow = { ...w, receivedAtMs: now };
-      if (idx >= 0) store.dailyMetrics[idx] = row;
-      else store.dailyMetrics.push(row);
+      const idx = store.dailyMetrics.findIndex((r) => r.id === w.id);
+      if (idx >= 0) store.dailyMetrics[idx] = { ...w };
+      else store.dailyMetrics.push({ ...w });
+      stored.push(w.id);
     }
-    return c.json({ written: body.rows.length, serverNowMs: now });
+    return c.json({ stored, serverNowMs: now });
+  });
+  app.post('/v1/sync/daily-metrics/delete', async (c) => {
+    if (!checkAuth(c.req.header('authorization'), 'write'))
+      return c.json({ error: 'unauthorized' }, 401);
+    const body = (await c.req.json()) as { ids: number[] };
+    for (const id of body.ids) {
+      const idx = store.dailyMetrics.findIndex((r) => r.id === id);
+      if (idx >= 0) store.dailyMetrics.splice(idx, 1);
+    }
+    return c.json({ deleted: body.ids, serverNowMs: Date.now() });
   });
 
   // Weekly metrics
@@ -93,45 +87,56 @@ export async function startTestServer(
     if (opts.batchDelayMs) await new Promise((r) => setTimeout(r, opts.batchDelayMs));
     const body = (await c.req.json()) as { rows: WeeklyMetricWrite[] };
     const now = Date.now();
+    const stored: number[] = [];
     for (const w of body.rows) {
-      const idx = store.weeklyMetrics.findIndex(
-        (r) => r.weekStartIsoDate === w.weekStartIsoDate && r.metricKey === w.metricKey,
-      );
-      const row: WeeklyMetricRow = { ...w, receivedAtMs: now };
-      if (idx >= 0) store.weeklyMetrics[idx] = row;
-      else store.weeklyMetrics.push(row);
+      const idx = store.weeklyMetrics.findIndex((r) => r.id === w.id);
+      if (idx >= 0) store.weeklyMetrics[idx] = { ...w };
+      else store.weeklyMetrics.push({ ...w });
+      stored.push(w.id);
     }
-    return c.json({ written: body.rows.length, serverNowMs: now });
+    return c.json({ stored, serverNowMs: now });
+  });
+  app.post('/v1/sync/weekly-metrics/delete', async (c) => {
+    if (!checkAuth(c.req.header('authorization'), 'write'))
+      return c.json({ error: 'unauthorized' }, 401);
+    const body = (await c.req.json()) as { ids: number[] };
+    for (const id of body.ids) {
+      const idx = store.weeklyMetrics.findIndex((r) => r.id === id);
+      if (idx >= 0) store.weeklyMetrics.splice(idx, 1);
+    }
+    return c.json({ deleted: body.ids, serverNowMs: Date.now() });
   });
 
   // Sleep sessions
-  app.get('/v1/sync/sleep-sessions', (c) => {
-    if (!checkAuth(c.req.header('authorization'), 'read'))
-      return c.json({ error: 'unauthorized' }, 401);
-    const since = Number(c.req.query('since') ?? 0);
-    const limit = Number(c.req.query('limit') ?? 100);
-    const rows = store.sleepSessions.filter((r) => r.receivedAtMs > since).slice(0, limit);
-    return c.json({ rows, serverNowMs: Date.now() });
-  });
   app.post('/v1/sync/sleep-sessions/batch', async (c) => {
     if (!checkAuth(c.req.header('authorization'), 'write'))
       return c.json({ error: 'unauthorized' }, 401);
     if (opts.batchDelayMs) await new Promise((r) => setTimeout(r, opts.batchDelayMs));
     const body = (await c.req.json()) as { rows: SleepSessionWrite[] };
     const now = Date.now();
-    let written = 0;
+    const stored: number[] = [];
     for (const w of body.rows) {
       const idx = store.sleepSessions.findIndex((r) => r.id === w.id);
       if (idx >= 0) {
         // LWW guard
-        if (w.updatedAtMs <= store.sleepSessions[idx]!.updatedAtMs) continue;
-        store.sleepSessions[idx] = { ...w, receivedAtMs: now };
+        if (w.updatedAt <= store.sleepSessions[idx]!.updatedAt) continue;
+        store.sleepSessions[idx] = { ...w };
       } else {
-        store.sleepSessions.push({ ...w, receivedAtMs: now });
+        store.sleepSessions.push({ ...w });
       }
-      written++;
+      stored.push(w.id);
     }
-    return c.json({ written, serverNowMs: now });
+    return c.json({ stored, serverNowMs: now });
+  });
+  app.post('/v1/sync/sleep-sessions/delete', async (c) => {
+    if (!checkAuth(c.req.header('authorization'), 'write'))
+      return c.json({ error: 'unauthorized' }, 401);
+    const body = (await c.req.json()) as { ids: number[] };
+    for (const id of body.ids) {
+      const idx = store.sleepSessions.findIndex((r) => r.id === id);
+      if (idx >= 0) store.sleepSessions.splice(idx, 1);
+    }
+    return c.json({ deleted: body.ids, serverNowMs: Date.now() });
   });
 
   return new Promise<TestServer>((resolve) => {
@@ -152,14 +157,20 @@ export async function startTestServer(
   });
 }
 
+let nextId = 1;
+function newId(): number {
+  return nextId++;
+}
+
 export function sampleDailyMetric(overrides: Partial<DailyMetricWrite> = {}): DailyMetricWrite {
   const now = Date.now();
   return {
+    id: newId(),
     isoDate: '2026-05-17',
     metricKey: 'rhr',
     value: 58,
-    createdAtMs: now,
-    updatedAtMs: now,
+    createdAt: now,
+    updatedAt: now,
     ...overrides,
   };
 }
@@ -167,11 +178,12 @@ export function sampleDailyMetric(overrides: Partial<DailyMetricWrite> = {}): Da
 export function sampleWeeklyMetric(overrides: Partial<WeeklyMetricWrite> = {}): WeeklyMetricWrite {
   const now = Date.now();
   return {
+    id: newId(),
     weekStartIsoDate: '2026-05-11',
     metricKey: 'rhr',
     value: 59,
-    createdAtMs: now,
-    updatedAtMs: now,
+    createdAt: now,
+    updatedAt: now,
     ...overrides,
   };
 }
@@ -179,9 +191,9 @@ export function sampleWeeklyMetric(overrides: Partial<WeeklyMetricWrite> = {}): 
 export function sampleSleepSession(overrides: Partial<SleepSessionWrite> = {}): SleepSessionWrite {
   const now = Date.now();
   return {
-    id: `ss_${overrides.isoDate ?? '2026-05-17'}_night`,
+    id: newId(),
     isoDate: '2026-05-17',
-    updatedAtMs: now,
+    updatedAt: now,
     payloadVersion: 1,
     payload: {
       type: 'night',
@@ -194,7 +206,7 @@ export function sampleSleepSession(overrides: Partial<SleepSessionWrite> = {}): 
       restorativeSleepS: 3 * 3600,
       cycles: [],
       isManual: 0,
-      createdAtMs: now,
+      createdAt: now,
     },
     ...overrides,
   };

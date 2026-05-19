@@ -4,10 +4,10 @@ Tiny, dependency-light TypeScript client for pushing time-series health data to 
 
 - **Pure ESM**, fully typed
 - **No runtime dependencies** apart from `@zykeco/sync-protocol` (TypeBox schemas)
-- **One method**: `client.sync({ url, secret, data })`
+- **One method**: `client.sync({ url, secret, data?, deletions? })`
 - Handshake + auth are **short-circuited** between calls when nothing changed
 - Concurrent `sync()` calls are **serialized** automatically
-- Per-namespace pushes run **in parallel** under the hood
+- Deletions run first; per-namespace requests within each phase fan out **in parallel**
 
 ## Install
 
@@ -31,16 +31,23 @@ try {
     data: {
       dailyMetrics: [
         {
-          id: 'dm_2026-05-18',
-          date: '2026-05-18',
-          steps: 8421,
-          updatedAtMs: Date.now(),
+          id: 172,
+          isoDate: '2026-05-18',
+          metricKey: 'steps',
+          value: 8421,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
         },
       ],
     },
+    // Hard-delete by id, runs before upserts. Missing ids are silent successes.
+    deletions: {
+      dailyMetrics: [171, 178],
+    },
   });
 
-  console.log(result.written); // { dailyMetrics: 1, weeklyMetrics: 0, sleepSessions: 0 }
+  console.log(result.stored.dailyMetrics); // [172]
+  console.log(result.deleted.dailyMetrics); // [171, 178]
   console.log(result.serverNowMs); // server clock at ack time
 } catch (err) {
   if (err instanceof SyncClientError) {
@@ -63,12 +70,13 @@ Returns a stateful client. Reuse the same instance across calls — it remembers
 
 ### `client.sync(options): Promise<PushResult>`
 
-| Option       | Type                                 | Required | Description                                                                            |
-| ------------ | ------------------------------------ | -------- | -------------------------------------------------------------------------------------- |
-| `url`        | `string`                             | yes      | Base URL of the sync server. Trailing slashes are normalized away.                     |
-| `secret`     | `string`                             | yes      | Write-secret configured on the sync server.                                            |
-| `data`       | `SyncData`                           | yes      | One or more namespaces to push (see below).                                            |
-| `onProgress` | `(event: SyncProgressEvent) => void` | no       | Receives lifecycle events: `verifying`, `authenticating`, `pushing`, `pushed`, `done`. |
+| Option       | Type                                 | Required | Description                                                                                                   |
+| ------------ | ------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------- |
+| `url`        | `string`                             | yes      | Base URL of the sync server. Trailing slashes are normalized away.                                            |
+| `secret`     | `string`                             | yes      | Write-secret configured on the sync server.                                                                   |
+| `data`       | `SyncData`                           | no       | One or more namespaces to upsert (see below).                                                                 |
+| `deletions`  | `SyncDeletions`                      | no       | Per-namespace ids to hard-delete. Runs before upserts. Missing ids are silent successes.                      |
+| `onProgress` | `(event: SyncProgressEvent) => void` | no       | Receives lifecycle events: `verifying`, `authenticating`, `deleting`, `deleted`, `pushing`, `pushed`, `done`. |
 
 `token` is reserved for a future SaaS auth flow and currently rejected.
 
@@ -90,10 +98,9 @@ Types are re-exported from `@zykeco/sync-protocol`. Empty arrays (or omitted key
 
 ```ts
 interface SleepSessionWrite {
-  id: string; // client-generated stable id (CUID/UUID)
+  id: number; // client-generated integer id
   isoDate: string; // YYYY-MM-DD
-  updatedAtMs: number; // last-write-wins clock
-  deletedAtMs?: number | null; // tombstone — null/omitted = live
+  updatedAt: number; // epoch ms, used as last-write-wins clock
   payloadVersion: number; // starts at 1
   payload: Record<string, unknown>; // owned by the client
 }
@@ -110,9 +117,9 @@ await client.sync({
   data: {
     sleepSessions: [
       makeSleepSessionWrite({
-        id: 'ss_2026-05-17_night',
+        id: 41,
         isoDate: '2026-05-17',
-        updatedAtMs: Date.now(),
+        updatedAt: Date.now(),
         payload: {
           type: 'night',
           sleepOnsetS: 1747459200,
@@ -129,24 +136,41 @@ await client.sync({
 });
 ```
 
-Soft-delete by sending the same `id` again with `deletedAtMs` set — peers see the tombstone on the next delta-sync.
+The server applies **last-write-wins**: an incoming row with `updatedAt <= stored.updatedAt` is silently ignored.
 
-The server applies **last-write-wins**: an incoming row with `updatedAtMs <= stored.updatedAtMs` is silently ignored.
+Hard-delete via the top-level `deletions.sleepSessions: number[]` field on `sync()`.
+
+#### `SyncDeletions`
+
+```ts
+interface SyncDeletions {
+  dailyMetrics?: number[];
+  weeklyMetrics?: number[];
+  sleepSessions?: number[];
+}
+```
+
+Per-namespace ids to hard-delete. Deletions are sent **before** upserts and are silently idempotent — deleting a non-existent id is not an error.
 
 #### `PushResult`
 
 ```ts
 interface PushResult {
-  written: {
-    dailyMetrics: number;
-    weeklyMetrics: number;
-    sleepSessions: number;
+  stored: {
+    dailyMetrics: number[];
+    weeklyMetrics: number[];
+    sleepSessions: number[];
+  };
+  deleted: {
+    dailyMetrics: number[];
+    weeklyMetrics: number[];
+    sleepSessions: number[];
   };
   serverNowMs: number;
 }
 ```
 
-`written[namespace]` is the count the server accepted (idempotent — duplicate ids are deduped on the server side).
+`stored[namespace]` and `deleted[namespace]` are the **ids** the server accepted (idempotent — duplicates are deduped).
 
 ### `client.state`
 
@@ -171,15 +195,20 @@ Extra fields where applicable: `status` (HTTP code), `namespace` (which batch fa
 
 ### Handshake short-circuit
 
-The first call to `sync()` for a new `url` does `GET /v1/health`; the first call with a new `secret` does an auth probe. Subsequent calls with the same `url` + `secret` skip both and go straight to pushing. Switching either resets and re-handshakes.
+The first call to `sync()` for a new `url` does `GET /v1/health`; the first call with a new `secret` does an auth probe (an empty `POST /v1/sync/daily-metrics/batch` with `{ rows: [] }` — the server short-circuits, no rows written). Subsequent calls with the same `url` + `secret` skip both and go straight to pushing. Switching either resets and re-handshakes.
 
 ### Concurrency
 
 Calls to `sync()` are serialized inside the client — if you fire two at once, the second waits for the first to settle (success or failure). A prior failure does not block subsequent calls.
 
-### Parallelism inside one sync
+### Two-phase request flow
 
-When multiple namespaces are present, they are pushed concurrently via `Promise.allSettled`. If any namespace fails, the others still complete, and the thrown `SyncClientError` lists the affected namespaces.
+Within one `sync()` call:
+
+1. **Deletions phase** — one `POST /v1/sync/{ns}/delete` per non-empty namespace, fanned out via `Promise.allSettled`. If any namespace fails, the others still complete; the thrown `SyncClientError` lists the affected namespaces. If any failed, the upsert phase is skipped.
+2. **Upserts phase** — one `POST /v1/sync/{ns}/batch` per non-empty namespace, again fanned out via `Promise.allSettled` with the same failure semantics.
+
+Namespaces with empty/omitted arrays are skipped — no network call is made for them.
 
 ### Custom fetch
 

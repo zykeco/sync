@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "ea1bdecc-75a2-49a6-813a-475bb9433a7d",
+  "id": "7332e603-568e-4e8d-8ed3-8dbf585e13f3",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "blobs": {
@@ -59,6 +59,13 @@
     "daily_metrics": {
       "name": "daily_metrics",
       "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
         "iso_date": {
           "name": "iso_date",
           "type": "text",
@@ -80,22 +87,15 @@
           "notNull": true,
           "autoincrement": false
         },
-        "created_at_ms": {
-          "name": "created_at_ms",
+        "created_at": {
+          "name": "created_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
         },
-        "updated_at_ms": {
-          "name": "updated_at_ms",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "received_at_ms": {
-          "name": "received_at_ms",
+        "updated_at": {
+          "name": "updated_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
@@ -103,32 +103,17 @@
         }
       },
       "indexes": {
-        "dm_received_at_idx": {
-          "name": "dm_received_at_idx",
-          "columns": [
-            "received_at_ms"
-          ],
-          "isUnique": false
-        },
-        "dm_metric_date_idx": {
-          "name": "dm_metric_date_idx",
-          "columns": [
-            "metric_key",
-            "iso_date"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "daily_metrics_iso_date_metric_key_pk": {
+        "dm_natural_key_idx": {
+          "name": "dm_natural_key_idx",
           "columns": [
             "iso_date",
             "metric_key"
           ],
-          "name": "daily_metrics_iso_date_metric_key_pk"
+          "isUnique": true
         }
       },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
@@ -137,7 +122,7 @@
       "columns": {
         "id": {
           "name": "id",
-          "type": "text",
+          "type": "integer",
           "primaryKey": true,
           "notNull": true,
           "autoincrement": false
@@ -149,22 +134,8 @@
           "notNull": true,
           "autoincrement": false
         },
-        "updated_at_ms": {
-          "name": "updated_at_ms",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "deleted_at_ms": {
-          "name": "deleted_at_ms",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "received_at_ms": {
-          "name": "received_at_ms",
+        "updated_at": {
+          "name": "updated_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
@@ -186,22 +157,7 @@
           "autoincrement": false
         }
       },
-      "indexes": {
-        "ss_iso_date_idx": {
-          "name": "ss_iso_date_idx",
-          "columns": [
-            "iso_date"
-          ],
-          "isUnique": false
-        },
-        "ss_received_at_idx": {
-          "name": "ss_received_at_idx",
-          "columns": [
-            "received_at_ms"
-          ],
-          "isUnique": false
-        }
-      },
+      "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
@@ -210,6 +166,13 @@
     "weekly_metrics": {
       "name": "weekly_metrics",
       "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
         "week_start_iso_date": {
           "name": "week_start_iso_date",
           "type": "text",
@@ -231,22 +194,15 @@
           "notNull": true,
           "autoincrement": false
         },
-        "created_at_ms": {
-          "name": "created_at_ms",
+        "created_at": {
+          "name": "created_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
         },
-        "updated_at_ms": {
-          "name": "updated_at_ms",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "received_at_ms": {
-          "name": "received_at_ms",
+        "updated_at": {
+          "name": "updated_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
@@ -254,32 +210,17 @@
         }
       },
       "indexes": {
-        "wm_received_at_idx": {
-          "name": "wm_received_at_idx",
-          "columns": [
-            "received_at_ms"
-          ],
-          "isUnique": false
-        },
-        "wm_metric_week_idx": {
-          "name": "wm_metric_week_idx",
-          "columns": [
-            "metric_key",
-            "week_start_iso_date"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "weekly_metrics_week_start_iso_date_metric_key_pk": {
+        "wm_natural_key_idx": {
+          "name": "wm_natural_key_idx",
           "columns": [
             "week_start_iso_date",
             "metric_key"
           ],
-          "name": "weekly_metrics_week_start_iso_date_metric_key_pk"
+          "isUnique": true
         }
       },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
     }

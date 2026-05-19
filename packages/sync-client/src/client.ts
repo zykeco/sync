@@ -1,7 +1,13 @@
 import { verifyCredential } from './auth.js';
 import { SyncClientError } from './errors.js';
 import type { FetchAdapter } from './http.js';
-import { pushAll, type PushProgress, type PushResult, type SyncData } from './push.js';
+import {
+  pushAll,
+  type PushProgress,
+  type PushResult,
+  type SyncData,
+  type SyncDeletions,
+} from './push.js';
 import { verifyServer } from './setup.js';
 
 export type SyncState = 'idle' | 'verifying' | 'authenticating' | 'syncing' | 'ready' | 'error';
@@ -10,7 +16,7 @@ export type SyncProgressEvent =
   | { phase: 'verifying' }
   | { phase: 'authenticating' }
   | PushProgress
-  | { phase: 'done'; written: PushResult['written'] };
+  | { phase: 'done'; stored: PushResult['stored']; deleted: PushResult['deleted'] };
 
 export interface SyncOptions {
   url: string;
@@ -18,7 +24,9 @@ export interface SyncOptions {
   secret?: string;
   /** Reserved for future SaaS auth — not yet supported. */
   token?: string;
-  data: SyncData;
+  data?: SyncData;
+  /** Hard-delete by id, per namespace. Executed before upserts. */
+  deletions?: SyncDeletions;
   onProgress?: (event: SyncProgressEvent) => void;
 }
 
@@ -77,12 +85,17 @@ export function createSyncClient(options: CreateSyncClientOptions = {}): SyncCli
       }
 
       state = 'syncing';
-      const result = await pushAll(fetchAdapter, baseUrl, credential, opts.data, (e) =>
-        opts.onProgress?.(e),
+      const result = await pushAll(
+        fetchAdapter,
+        baseUrl,
+        credential,
+        opts.data ?? {},
+        opts.deletions ?? {},
+        (e) => opts.onProgress?.(e),
       );
 
       state = 'ready';
-      opts.onProgress?.({ phase: 'done', written: result.written });
+      opts.onProgress?.({ phase: 'done', stored: result.stored, deleted: result.deleted });
       return result;
     } catch (err) {
       state = 'error';

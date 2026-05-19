@@ -40,7 +40,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test",
     "clean": "rm -rf dist .tsbuildinfo",
-    "publish:dry": "npm publish --dry-run",
+    "publish:dry": "npm pack --dry-run",
     "release": "npm publish"
   },
   "dependencies": {

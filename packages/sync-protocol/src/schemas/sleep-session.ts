@@ -1,6 +1,6 @@
 import { Type, type Static } from '@sinclair/typebox';
 
-import { IsoDate, UnixMs, UnixSeconds } from './common.js';
+import { BatchAck, EntityId, IsoDate, UnixMs, UnixSeconds } from './common.js';
 
 export const SleepStage = Type.Union([
   Type.Literal('wake'),
@@ -32,10 +32,9 @@ export type SleepScoreConfidence = Static<typeof SleepScoreConfidence>;
 // the domain shape lives inside `payload` and is owned by the mobile app.
 export const SleepSessionEnvelope = Type.Object(
   {
-    id: Type.String({ minLength: 1, maxLength: 64 }),
+    id: EntityId,
     isoDate: IsoDate,
-    updatedAtMs: UnixMs,
-    deletedAtMs: Type.Optional(Type.Union([UnixMs, Type.Null()])),
+    updatedAt: UnixMs,
     payloadVersion: Type.Integer({ minimum: 1 }),
     payload: Type.Object({}, { additionalProperties: true }),
   },
@@ -45,12 +44,6 @@ export type SleepSessionEnvelope = Static<typeof SleepSessionEnvelope>;
 
 export const SleepSessionWrite = SleepSessionEnvelope;
 export type SleepSessionWrite = Static<typeof SleepSessionWrite>;
-
-export const SleepSessionRow = Type.Intersect([
-  SleepSessionEnvelope,
-  Type.Object({ receivedAtMs: UnixMs }),
-]);
-export type SleepSessionRow = Static<typeof SleepSessionRow>;
 
 // Client-side helper describing the current (v1) payload shape. Documentation /
 // type-narrowing only — the wire deliberately accepts arbitrary payload keys.
@@ -75,29 +68,26 @@ export const SleepSessionPayloadV1 = Type.Object(
     sleepScoreConfidence: Type.Union([SleepScoreConfidence, Type.Null()]),
     sleepScoreActiveComponents: Type.Union([Type.Array(Type.String()), Type.Null()]),
     sleepScoreValidNights: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
-    createdAtMs: UnixMs,
+    createdAt: UnixMs,
   },
   { additionalProperties: true },
 );
 export type SleepSessionPayloadV1 = Static<typeof SleepSessionPayloadV1>;
 
 export function makeSleepSessionWrite(args: {
-  id: string;
+  id: number;
   isoDate: string;
-  updatedAtMs: number;
+  updatedAt: number;
   payload: SleepSessionPayloadV1;
-  deletedAtMs?: number | null;
   payloadVersion?: number;
 }): SleepSessionWrite {
-  const write: SleepSessionWrite = {
+  return {
     id: args.id,
     isoDate: args.isoDate,
-    updatedAtMs: args.updatedAtMs,
+    updatedAt: args.updatedAt,
     payloadVersion: args.payloadVersion ?? 1,
     payload: args.payload,
   };
-  if (args.deletedAtMs !== undefined) write.deletedAtMs = args.deletedAtMs;
-  return write;
 }
 
 export const SleepSessionsBatchWrite = Type.Object({
@@ -105,14 +95,5 @@ export const SleepSessionsBatchWrite = Type.Object({
 });
 export type SleepSessionsBatchWrite = Static<typeof SleepSessionsBatchWrite>;
 
-export const SleepSessionsBatchAck = Type.Object({
-  written: Type.Integer({ minimum: 0 }),
-  serverNowMs: Type.Integer(),
-});
+export const SleepSessionsBatchAck = BatchAck;
 export type SleepSessionsBatchAck = Static<typeof SleepSessionsBatchAck>;
-
-export const SleepSessionsListResponse = Type.Object({
-  rows: Type.Array(SleepSessionRow),
-  serverNowMs: Type.Integer(),
-});
-export type SleepSessionsListResponse = Static<typeof SleepSessionsListResponse>;
