@@ -41,7 +41,6 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test",
     "clean": "rm -rf dist .tsbuildinfo",
-    "prepublishOnly": "npm run clean && npm run build",
     "publish:dry": "npm publish --dry-run",
     "release": "npm publish"
   },
