@@ -1,5 +1,37 @@
 # @zykeco/sync-client
 
+## 0.3.0
+
+### Minor Changes
+
+- [#6](https://github.com/zykeco/sync/pull/6) [`216f707`](https://github.com/zykeco/sync/commit/216f70724e32a1e9204be8d090dc7dc3d094cf83) Thanks [@ps73](https://github.com/ps73)! - Add `client.setDefaultOptions({ url, secret?, token?, onProgress? })`.
+
+  Pins defaults for subsequent `sync()` / `wipe()` calls so the caller can omit them. Validates the inputs immediately by running the same `GET /v1/health` + credential probe used by the regular handshake, and only commits the defaults on success. Call-site options override the pinned defaults. `url` is now optional on `sync()` and `wipe()` when defaults are set. New `client.defaults` getter exposes the pinned URL (credentials are intentionally not exposed).
+
+- [#6](https://github.com/zykeco/sync/pull/6) [`216f707`](https://github.com/zykeco/sync/commit/216f70724e32a1e9204be8d090dc7dc3d094cf83) Thanks [@ps73](https://github.com/ps73)! - Align with mobile schema; add hard-delete via `deletions` and return stored/deleted ids.
+
+  **Breaking — schema + wire + return shape.**
+  - All entities now use a client-generated INTEGER `id` as primary key (no autoincrement). `daily_metrics`/`weekly_metrics` keep `(date, metric_key)` as a unique index, `sleep_sessions` keeps the schemaless envelope.
+  - Drop the `Ms` suffix on every timestamp column and wire field: `createdAtMs` → `createdAt`, `updatedAtMs` → `updatedAt`, `receivedAtMs` → `receivedAt`. Values stay epoch ms.
+  - Remove soft-delete: drop `deletedAtMs` from `sleep_sessions` entirely. Deletes are now hard.
+  - New `deletions` on `client.sync()`: `{ dailyMetrics?: number[]; weeklyMetrics?: number[]; sleepSessions?: number[] }`. Runs **before** upserts, in parallel across namespaces. Deleting a missing id is a silent success.
+  - New server endpoints `POST /v1/sync/{namespace}/delete` with `{ ids: number[] }` → `{ deleted: number[], serverNowMs }`.
+  - Batch upsert response shape: `{ written: number, serverNowMs }` → `{ stored: number[], serverNowMs }`.
+  - `PushResult` becomes `{ stored: { … ids[] }; deleted: { … ids[] }; serverNowMs }`.
+  - `data` is now optional on `client.sync()` (a deletion-only call is valid).
+
+- [#6](https://github.com/zykeco/sync/pull/6) [`216f707`](https://github.com/zykeco/sync/commit/216f70724e32a1e9204be8d090dc7dc3d094cf83) Thanks [@ps73](https://github.com/ps73)! - Add destructive `wipe` endpoint and `client.wipe()` method.
+  - New `POST /v1/sync/wipe` route. Requires write secret + `{ confirm: "wipe-all-data" }` in the body. Returns `{ wiped: { dailyMetrics, weeklyMetrics, sleepSessions }, serverNowMs }` (counts deleted per namespace).
+  - New `wipeAll()` method on each store interface.
+  - New `client.wipe({ url, secret })` method on the sync client. Shares the serialization queue with `sync()` and reuses the same handshake/auth probe.
+  - Exports `WipeRequest`, `WipeAck`, `WIPE_CONFIRM_TOKEN` from `@zykeco/sync-protocol`.
+  - Blobs are not touched — only the three sync namespaces.
+
+### Patch Changes
+
+- Updated dependencies [[`216f707`](https://github.com/zykeco/sync/commit/216f70724e32a1e9204be8d090dc7dc3d094cf83), [`216f707`](https://github.com/zykeco/sync/commit/216f70724e32a1e9204be8d090dc7dc3d094cf83)]:
+  - @zykeco/sync-protocol@0.3.0
+
 ## 0.2.0
 
 ### Minor Changes
