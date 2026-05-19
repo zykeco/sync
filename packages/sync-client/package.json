@@ -1,6 +1,6 @@
 {
   "name": "@zykeco/sync-client",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Tiny, fetch-based client for pushing data to a Zyke sync server.",
   "keywords": [
     "zyke",
@@ -45,7 +45,7 @@
     "release": "npm publish"
   },
   "dependencies": {
-    "@zykeco/sync-protocol": "^0.1.0"
+    "@zykeco/sync-protocol": "^0.2.0"
   },
   "peerDependencies": {
     "@sinclair/typebox": ">= 0.34.0 < 1.0.0"
