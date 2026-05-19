@@ -11,7 +11,7 @@ import { dailyMetrics } from '../db/schema.js';
 
 export function createDailyMetricsStore(db: Db): DailyMetricsStore {
   return {
-    async upsertBatch(rows: readonly DailyMetricWrite[], serverNowMs: number): Promise<number[]> {
+    async upsertBatch(rows: readonly DailyMetricWrite[], _serverNowMs: number): Promise<number[]> {
       if (rows.length === 0) return [];
       const values = rows.map((r) => ({
         id: r.id,
@@ -20,7 +20,6 @@ export function createDailyMetricsStore(db: Db): DailyMetricsStore {
         value: r.value,
         createdAt: r.createdAt,
         updatedAt: r.updatedAt,
-        receivedAt: serverNowMs,
       }));
       await db
         .insert(dailyMetrics)
@@ -33,8 +32,9 @@ export function createDailyMetricsStore(db: Db): DailyMetricsStore {
             value: sql`excluded.value`,
             createdAt: sql`excluded.created_at`,
             updatedAt: sql`excluded.updated_at`,
-            receivedAt: sql`excluded.received_at`,
           },
+          // LWW guard
+          where: sql`excluded.updated_at > ${dailyMetrics.updatedAt}`,
         });
       return rows.map((r) => r.id);
     },
@@ -49,8 +49,8 @@ export function createDailyMetricsStore(db: Db): DailyMetricsStore {
       return db
         .select()
         .from(dailyMetrics)
-        .where(gt(dailyMetrics.receivedAt, sinceMs))
-        .orderBy(asc(dailyMetrics.receivedAt), asc(dailyMetrics.id))
+        .where(gt(dailyMetrics.updatedAt, sinceMs))
+        .orderBy(asc(dailyMetrics.updatedAt), asc(dailyMetrics.id))
         .limit(limit);
     },
 

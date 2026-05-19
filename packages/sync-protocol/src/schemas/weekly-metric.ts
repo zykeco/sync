@@ -19,7 +19,6 @@ export const WeeklyMetricRow = Type.Object({
   value: Type.Number(),
   createdAt: UnixMs,
   updatedAt: UnixMs,
-  receivedAt: UnixMs,
 });
 export type WeeklyMetricRow = Static<typeof WeeklyMetricRow>;
 

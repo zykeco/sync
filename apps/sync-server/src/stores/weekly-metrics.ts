@@ -11,7 +11,7 @@ import { weeklyMetrics } from '../db/schema.js';
 
 export function createWeeklyMetricsStore(db: Db): WeeklyMetricsStore {
   return {
-    async upsertBatch(rows: readonly WeeklyMetricWrite[], serverNowMs: number): Promise<number[]> {
+    async upsertBatch(rows: readonly WeeklyMetricWrite[], _serverNowMs: number): Promise<number[]> {
       if (rows.length === 0) return [];
       const values = rows.map((r) => ({
         id: r.id,
@@ -20,7 +20,6 @@ export function createWeeklyMetricsStore(db: Db): WeeklyMetricsStore {
         value: r.value,
         createdAt: r.createdAt,
         updatedAt: r.updatedAt,
-        receivedAt: serverNowMs,
       }));
       await db
         .insert(weeklyMetrics)
@@ -33,8 +32,8 @@ export function createWeeklyMetricsStore(db: Db): WeeklyMetricsStore {
             value: sql`excluded.value`,
             createdAt: sql`excluded.created_at`,
             updatedAt: sql`excluded.updated_at`,
-            receivedAt: sql`excluded.received_at`,
           },
+          where: sql`excluded.updated_at > ${weeklyMetrics.updatedAt}`,
         });
       return rows.map((r) => r.id);
     },
@@ -49,8 +48,8 @@ export function createWeeklyMetricsStore(db: Db): WeeklyMetricsStore {
       return db
         .select()
         .from(weeklyMetrics)
-        .where(gt(weeklyMetrics.receivedAt, sinceMs))
-        .orderBy(asc(weeklyMetrics.receivedAt), asc(weeklyMetrics.id))
+        .where(gt(weeklyMetrics.updatedAt, sinceMs))
+        .orderBy(asc(weeklyMetrics.updatedAt), asc(weeklyMetrics.id))
         .limit(limit);
     },
 

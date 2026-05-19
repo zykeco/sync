@@ -66,7 +66,7 @@ export async function startTestServer(
       return c.json({ error: 'unauthorized' }, 401);
     const since = Number(c.req.query('since') ?? 0);
     const limit = Number(c.req.query('limit') ?? 100);
-    const rows = store.dailyMetrics.filter((r) => r.receivedAt > since).slice(0, limit);
+    const rows = store.dailyMetrics.filter((r) => r.updatedAt > since).slice(0, limit);
     return c.json({ rows, serverNowMs: Date.now() });
   });
   app.post('/v1/sync/daily-metrics/batch', async (c) => {
@@ -78,7 +78,7 @@ export async function startTestServer(
     const stored: number[] = [];
     for (const w of body.rows) {
       const idx = store.dailyMetrics.findIndex((r) => r.id === w.id);
-      const row: DailyMetricRow = { ...w, receivedAt: now };
+      const row: DailyMetricRow = { ...w };
       if (idx >= 0) store.dailyMetrics[idx] = row;
       else store.dailyMetrics.push(row);
       stored.push(w.id);
@@ -106,7 +106,7 @@ export async function startTestServer(
     const stored: number[] = [];
     for (const w of body.rows) {
       const idx = store.weeklyMetrics.findIndex((r) => r.id === w.id);
-      const row: WeeklyMetricRow = { ...w, receivedAt: now };
+      const row: WeeklyMetricRow = { ...w };
       if (idx >= 0) store.weeklyMetrics[idx] = row;
       else store.weeklyMetrics.push(row);
       stored.push(w.id);
@@ -130,7 +130,7 @@ export async function startTestServer(
       return c.json({ error: 'unauthorized' }, 401);
     const since = Number(c.req.query('since') ?? 0);
     const limit = Number(c.req.query('limit') ?? 100);
-    const rows = store.sleepSessions.filter((r) => r.receivedAt > since).slice(0, limit);
+    const rows = store.sleepSessions.filter((r) => r.updatedAt > since).slice(0, limit);
     return c.json({ rows, serverNowMs: Date.now() });
   });
   app.post('/v1/sync/sleep-sessions/batch', async (c) => {
@@ -145,9 +145,9 @@ export async function startTestServer(
       if (idx >= 0) {
         // LWW guard
         if (w.updatedAt <= store.sleepSessions[idx]!.updatedAt) continue;
-        store.sleepSessions[idx] = { ...w, receivedAt: now };
+        store.sleepSessions[idx] = { ...w };
       } else {
-        store.sleepSessions.push({ ...w, receivedAt: now });
+        store.sleepSessions.push({ ...w });
       }
       stored.push(w.id);
     }

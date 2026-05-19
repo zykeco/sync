@@ -18,19 +18,17 @@ function rowToWire(r: Row): SleepSessionRow {
     updatedAt: r.updatedAt,
     payloadVersion: r.payloadVersion,
     payload: (r.payload as Record<string, unknown>) ?? {},
-    receivedAt: r.receivedAt,
   };
 }
 
 export function createSleepSessionsStore(db: Db): SleepSessionsStore {
   return {
-    async upsertBatch(rows: readonly SleepSessionWrite[], serverNowMs: number): Promise<number[]> {
+    async upsertBatch(rows: readonly SleepSessionWrite[], _serverNowMs: number): Promise<number[]> {
       if (rows.length === 0) return [];
       const values = rows.map((r) => ({
         id: r.id,
         isoDate: r.isoDate,
         updatedAt: r.updatedAt,
-        receivedAt: serverNowMs,
         payloadVersion: r.payloadVersion,
         payload: r.payload,
       }));
@@ -42,7 +40,6 @@ export function createSleepSessionsStore(db: Db): SleepSessionsStore {
           set: {
             isoDate: sql`excluded.iso_date`,
             updatedAt: sql`excluded.updated_at`,
-            receivedAt: sql`excluded.received_at`,
             payloadVersion: sql`excluded.payload_version`,
             payload: sql`excluded.payload`,
           },
@@ -62,8 +59,8 @@ export function createSleepSessionsStore(db: Db): SleepSessionsStore {
       const rows = await db
         .select()
         .from(sleepSessions)
-        .where(gt(sleepSessions.receivedAt, sinceMs))
-        .orderBy(asc(sleepSessions.receivedAt), asc(sleepSessions.id))
+        .where(gt(sleepSessions.updatedAt, sinceMs))
+        .orderBy(asc(sleepSessions.updatedAt), asc(sleepSessions.id))
         .limit(limit);
       return rows.map(rowToWire);
     },

@@ -19,7 +19,6 @@ export const DailyMetricRow = Type.Object({
   value: Type.Number(),
   createdAt: UnixMs,
   updatedAt: UnixMs,
-  receivedAt: UnixMs,
 });
 export type DailyMetricRow = Static<typeof DailyMetricRow>;
 

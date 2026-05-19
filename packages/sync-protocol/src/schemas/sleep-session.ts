@@ -45,10 +45,7 @@ export type SleepSessionEnvelope = Static<typeof SleepSessionEnvelope>;
 export const SleepSessionWrite = SleepSessionEnvelope;
 export type SleepSessionWrite = Static<typeof SleepSessionWrite>;
 
-export const SleepSessionRow = Type.Intersect([
-  SleepSessionEnvelope,
-  Type.Object({ receivedAt: UnixMs }),
-]);
+export const SleepSessionRow = SleepSessionEnvelope;
 export type SleepSessionRow = Static<typeof SleepSessionRow>;
 
 // Client-side helper describing the current (v1) payload shape. Documentation /

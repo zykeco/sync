@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "d3ee0362-6a6a-496b-8b85-3d3e682800ed",
+  "id": "28dd768b-f3ea-4ac7-9dea-be518ad48aac",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "blobs": {
@@ -100,20 +100,13 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
-        },
-        "received_at": {
-          "name": "received_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
         }
       },
       "indexes": {
-        "dm_received_at_idx": {
-          "name": "dm_received_at_idx",
+        "dm_updated_at_idx": {
+          "name": "dm_updated_at_idx",
           "columns": [
-            "received_at"
+            "updated_at"
           ],
           "isUnique": false
         },
@@ -163,13 +156,6 @@
           "notNull": true,
           "autoincrement": false
         },
-        "received_at": {
-          "name": "received_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
         "payload_version": {
           "name": "payload_version",
           "type": "integer",
@@ -194,10 +180,10 @@
           ],
           "isUnique": false
         },
-        "ss_received_at_idx": {
-          "name": "ss_received_at_idx",
+        "ss_updated_at_idx": {
+          "name": "ss_updated_at_idx",
           "columns": [
-            "received_at"
+            "updated_at"
           ],
           "isUnique": false
         }
@@ -251,20 +237,13 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
-        },
-        "received_at": {
-          "name": "received_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
         }
       },
       "indexes": {
-        "wm_received_at_idx": {
-          "name": "wm_received_at_idx",
+        "wm_updated_at_idx": {
+          "name": "wm_updated_at_idx",
           "columns": [
-            "received_at"
+            "updated_at"
           ],
           "isUnique": false
         },
