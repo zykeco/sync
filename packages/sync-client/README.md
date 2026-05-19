@@ -4,10 +4,10 @@ Tiny, dependency-light TypeScript client for pushing time-series health data to 
 
 - **Pure ESM**, fully typed
 - **No runtime dependencies** apart from `@zykeco/sync-protocol` (TypeBox schemas)
-- **One method**: `client.sync({ url, secret, data })`
+- **One method**: `client.sync({ url, secret, data?, deletions? })`
 - Handshake + auth are **short-circuited** between calls when nothing changed
 - Concurrent `sync()` calls are **serialized** automatically
-- Per-namespace pushes run **in parallel** under the hood
+- Deletions run first; per-namespace requests within each phase fan out **in parallel**
 
 ## Install
 
@@ -195,15 +195,20 @@ Extra fields where applicable: `status` (HTTP code), `namespace` (which batch fa
 
 ### Handshake short-circuit
 
-The first call to `sync()` for a new `url` does `GET /v1/health`; the first call with a new `secret` does an auth probe. Subsequent calls with the same `url` + `secret` skip both and go straight to pushing. Switching either resets and re-handshakes.
+The first call to `sync()` for a new `url` does `GET /v1/health`; the first call with a new `secret` does an auth probe (an empty `POST /v1/sync/daily-metrics/batch` with `{ rows: [] }` — the server short-circuits, no rows written). Subsequent calls with the same `url` + `secret` skip both and go straight to pushing. Switching either resets and re-handshakes.
 
 ### Concurrency
 
 Calls to `sync()` are serialized inside the client — if you fire two at once, the second waits for the first to settle (success or failure). A prior failure does not block subsequent calls.
 
-### Parallelism inside one sync
+### Two-phase request flow
 
-When multiple namespaces are present, they are pushed concurrently via `Promise.allSettled`. If any namespace fails, the others still complete, and the thrown `SyncClientError` lists the affected namespaces.
+Within one `sync()` call:
+
+1. **Deletions phase** — one `POST /v1/sync/{ns}/delete` per non-empty namespace, fanned out via `Promise.allSettled`. If any namespace fails, the others still complete; the thrown `SyncClientError` lists the affected namespaces. If any failed, the upsert phase is skipped.
+2. **Upserts phase** — one `POST /v1/sync/{ns}/batch` per non-empty namespace, again fanned out via `Promise.allSettled` with the same failure semantics.
+
+Namespaces with empty/omitted arrays are skipped — no network call is made for them.
 
 ### Custom fetch
 
