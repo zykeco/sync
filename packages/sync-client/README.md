@@ -72,8 +72,8 @@ Returns a stateful client. Reuse the same instance across calls — it remembers
 
 | Option       | Type                                 | Required | Description                                                                                                   |
 | ------------ | ------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------- |
-| `url`        | `string`                             | yes      | Base URL of the sync server. Trailing slashes are normalized away.                                            |
-| `secret`     | `string`                             | yes      | Write-secret configured on the sync server.                                                                   |
+| `url`        | `string`                             | no\*     | Base URL of the sync server. Trailing slashes are normalized away. Optional when set via `setDefaultOptions`. |
+| `secret`     | `string`                             | no\*     | Write-secret configured on the sync server. Optional when set via `setDefaultOptions`.                        |
 | `data`       | `SyncData`                           | no       | One or more namespaces to upsert (see below).                                                                 |
 | `deletions`  | `SyncDeletions`                      | no       | Per-namespace ids to hard-delete. Runs before upserts. Missing ids are silent successes.                      |
 | `onProgress` | `(event: SyncProgressEvent) => void` | no       | Receives lifecycle events: `verifying`, `authenticating`, `deleting`, `deleted`, `pushing`, `pushed`, `done`. |
@@ -171,6 +171,35 @@ interface PushResult {
 ```
 
 `stored[namespace]` and `deleted[namespace]` are the **ids** the server accepted (idempotent — duplicates are deduped).
+
+### `client.setDefaultOptions(options): Promise<void>`
+
+Pin defaults for `url` (and optionally `secret`/`token`/`onProgress`) so subsequent `sync()` / `wipe()` calls can omit them. Validates the inputs immediately by running the full handshake (`GET /v1/health` + credential probe) — throws `SyncClientError` if either fails, and only commits the defaults on success.
+
+| Option       | Type                                 | Required | Description                                               |
+| ------------ | ------------------------------------ | -------- | --------------------------------------------------------- |
+| `url`        | `string`                             | yes      | Base URL of the sync server.                              |
+| `secret`     | `string`                             | yes\*    | Write-secret. `token` is reserved and currently rejected. |
+| `token`      | `string`                             | no       | Reserved for a future SaaS auth flow.                     |
+| `onProgress` | `(event: SyncProgressEvent) => void` | no       | Default progress callback for subsequent calls.           |
+
+\* `secret` is effectively required today; `token`-only auth is reserved.
+
+Call-site options on `sync()` / `wipe()` override the pinned defaults.
+
+`client.defaults` exposes `{ url: string | null }` (credentials are intentionally not exposed).
+
+```ts
+const client = createSyncClient();
+await client.setDefaultOptions({
+  url: 'https://sync.example.com',
+  secret: process.env.SYNC_SECRET!,
+});
+
+// url + secret now implicit
+await client.sync({ data: { dailyMetrics: [...] } });
+await client.wipe();
+```
 
 ### `client.wipe(options): Promise<WipeResult>`
 

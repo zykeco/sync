@@ -22,8 +22,9 @@ export type SyncProgressEvent =
   | { phase: 'done'; stored: PushResult['stored']; deleted: PushResult['deleted'] };
 
 export interface SyncOptions {
-  url: string;
-  /** Write-secret for self-hosted sync. */
+  /** Optional when defaults are set via `setDefaultOptions`. */
+  url?: string;
+  /** Write-secret for self-hosted sync. Optional when set via defaults. */
   secret?: string;
   /** Reserved for future SaaS auth — not yet supported. */
   token?: string;
@@ -34,6 +35,13 @@ export interface SyncOptions {
 }
 
 export interface WipeOptions {
+  url?: string;
+  secret?: string;
+  token?: string;
+  onProgress?: (event: SyncProgressEvent) => void;
+}
+
+export interface DefaultOptions {
   url: string;
   secret?: string;
   token?: string;
@@ -46,12 +54,20 @@ export interface CreateSyncClientOptions {
 
 export interface SyncClient {
   readonly state: SyncState;
-  sync(options: SyncOptions): Promise<PushResult>;
+  sync(options?: SyncOptions): Promise<PushResult>;
   /**
    * Destructive: deletes every row in dailyMetrics, weeklyMetrics, and
    * sleepSessions on the server. Requires the write secret.
    */
-  wipe(options: WipeOptions): Promise<WipeResult>;
+  wipe(options?: WipeOptions): Promise<WipeResult>;
+  /**
+   * Pin defaults for `url` and credentials so subsequent `sync()` / `wipe()`
+   * calls can omit them. Runs the health + auth handshake immediately to
+   * validate the inputs — throws `SyncClientError` if they fail.
+   */
+  setDefaultOptions(options: DefaultOptions): Promise<void>;
+  /** Returns the currently pinned defaults (excludes credentials in `defaults`). */
+  readonly defaults: { url: string | null };
 }
 
 export function createSyncClient(options: CreateSyncClientOptions = {}): SyncClient {
@@ -62,25 +78,48 @@ export function createSyncClient(options: CreateSyncClientOptions = {}): SyncCli
   let lastCredential: string | null = null;
   let inflight: Promise<unknown> | null = null;
 
+  let defaultUrl: string | null = null;
+  let defaultSecret: string | null = null;
+  let defaultToken: string | null = null;
+  let defaultOnProgress: ((event: SyncProgressEvent) => void) | null = null;
+
   function normalizeUrl(url: string): string {
     return url.replace(/\/$/, '');
   }
 
+  function resolveUrl(opts: { url?: string }): string {
+    const raw = opts.url ?? defaultUrl;
+    if (!raw) {
+      throw new SyncClientError({
+        code: 'fetch_failed',
+        message: '`url` is required (pass it or call setDefaultOptions first).',
+      });
+    }
+    return normalizeUrl(raw);
+  }
+
   function resolveCredential(opts: { secret?: string; token?: string }): string {
-    if (opts.token !== undefined && opts.secret === undefined) {
+    const token = opts.token ?? defaultToken ?? undefined;
+    const secret = opts.secret ?? defaultSecret ?? undefined;
+    if (token !== undefined && secret === undefined) {
       throw new SyncClientError({
         code: 'unauthorized',
         message: 'Token-based auth is not yet supported; pass `secret`.',
       });
     }
-    const credential = opts.secret;
-    if (!credential) {
+    if (!secret) {
       throw new SyncClientError({
         code: 'unauthorized',
-        message: '`secret` is required.',
+        message: '`secret` is required (pass it or call setDefaultOptions first).',
       });
     }
-    return credential;
+    return secret;
+  }
+
+  function resolveOnProgress(opts: {
+    onProgress?: (event: SyncProgressEvent) => void;
+  }): ((event: SyncProgressEvent) => void) | undefined {
+    return opts.onProgress ?? defaultOnProgress ?? undefined;
   }
 
   async function ensureHandshake(
@@ -115,10 +154,11 @@ export function createSyncClient(options: CreateSyncClientOptions = {}): SyncCli
 
   async function doSync(opts: SyncOptions): Promise<PushResult> {
     const credential = resolveCredential(opts);
-    const baseUrl = normalizeUrl(opts.url);
+    const baseUrl = resolveUrl(opts);
+    const onProgress = resolveOnProgress(opts);
 
     try {
-      await ensureHandshake(baseUrl, credential, opts.onProgress);
+      await ensureHandshake(baseUrl, credential, onProgress);
       state = 'syncing';
       const result = await pushAll(
         fetchAdapter,
@@ -126,10 +166,10 @@ export function createSyncClient(options: CreateSyncClientOptions = {}): SyncCli
         credential,
         opts.data ?? {},
         opts.deletions ?? {},
-        (e) => opts.onProgress?.(e),
+        (e) => onProgress?.(e),
       );
       state = 'ready';
-      opts.onProgress?.({ phase: 'done', stored: result.stored, deleted: result.deleted });
+      onProgress?.({ phase: 'done', stored: result.stored, deleted: result.deleted });
       return result;
     } catch (err) {
       wrapError(err);
@@ -138,16 +178,36 @@ export function createSyncClient(options: CreateSyncClientOptions = {}): SyncCli
 
   async function doWipe(opts: WipeOptions): Promise<WipeResult> {
     const credential = resolveCredential(opts);
-    const baseUrl = normalizeUrl(opts.url);
+    const baseUrl = resolveUrl(opts);
+    const onProgress = resolveOnProgress(opts);
 
     try {
-      await ensureHandshake(baseUrl, credential, opts.onProgress);
+      await ensureHandshake(baseUrl, credential, onProgress);
       state = 'syncing';
-      opts.onProgress?.({ phase: 'wiping' });
+      onProgress?.({ phase: 'wiping' });
       const result = await wipeAll(fetchAdapter, baseUrl, credential);
       state = 'ready';
-      opts.onProgress?.({ phase: 'wiped', wiped: result.wiped });
+      onProgress?.({ phase: 'wiped', wiped: result.wiped });
       return result;
+    } catch (err) {
+      wrapError(err);
+    }
+  }
+
+  async function doSetDefaultOptions(opts: DefaultOptions): Promise<void> {
+    // Validate the inputs through the same handshake path used by sync/wipe.
+    const credential = resolveCredential(opts);
+    const baseUrl = resolveUrl(opts);
+    const onProgress = opts.onProgress;
+
+    try {
+      await ensureHandshake(baseUrl, credential, onProgress);
+      // Only commit the defaults after the probes succeed.
+      defaultUrl = baseUrl;
+      defaultSecret = opts.secret ?? null;
+      defaultToken = opts.token ?? null;
+      defaultOnProgress = opts.onProgress ?? null;
+      state = 'ready';
     } catch (err) {
       wrapError(err);
     }
@@ -179,11 +239,17 @@ export function createSyncClient(options: CreateSyncClientOptions = {}): SyncCli
     get state() {
       return state;
     },
-    sync(opts: SyncOptions): Promise<PushResult> {
+    get defaults() {
+      return { url: defaultUrl };
+    },
+    sync(opts: SyncOptions = {}): Promise<PushResult> {
       return serialize(() => doSync(opts));
     },
-    wipe(opts: WipeOptions): Promise<WipeResult> {
+    wipe(opts: WipeOptions = {}): Promise<WipeResult> {
       return serialize(() => doWipe(opts));
+    },
+    setDefaultOptions(opts: DefaultOptions): Promise<void> {
+      return serialize(() => doSetDefaultOptions(opts));
     },
   };
 }

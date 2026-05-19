@@ -4,6 +4,7 @@ export type {
   SyncState,
   SyncOptions,
   WipeOptions,
+  DefaultOptions,
   SyncProgressEvent,
   CreateSyncClientOptions,
 } from './client.js';

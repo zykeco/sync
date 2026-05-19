@@ -206,6 +206,44 @@ describe('createSyncClient', () => {
     expect(lastBatch).toBeGreaterThan(lastDelete);
   });
 
+  it('setDefaultOptions validates and lets sync/wipe omit url+secret', async () => {
+    const client = createSyncClient();
+    await client.setDefaultOptions({ url: srv.url, secret: srv.writeSecret });
+    expect(client.defaults.url).toBe(srv.url);
+
+    const row = sampleDailyMetric();
+    const result = await client.sync({ data: { dailyMetrics: [row] } });
+    expect(result.stored.dailyMetrics).toEqual([row.id]);
+
+    const wipeResult = await client.wipe();
+    expect(wipeResult.wiped.dailyMetrics).toBe(1);
+  });
+
+  it('setDefaultOptions throws on bad credentials and does not commit defaults', async () => {
+    const client = createSyncClient();
+    await expect(client.setDefaultOptions({ url: srv.url, secret: 'nope' })).rejects.toMatchObject({
+      code: 'unauthorized',
+      status: 401,
+    });
+    expect(client.defaults.url).toBeNull();
+    // sync without url/secret still errors
+    await expect(client.sync({ data: {} })).rejects.toMatchObject({ code: 'unauthorized' });
+  });
+
+  it('call-site options override defaults', async () => {
+    const other = await startTestServer({ writeSecret: srv.writeSecret });
+    try {
+      const client = createSyncClient();
+      await client.setDefaultOptions({ url: srv.url, secret: srv.writeSecret });
+      const row = sampleDailyMetric();
+      await client.sync({ url: other.url, data: { dailyMetrics: [row] } });
+      expect(other.store.dailyMetrics).toHaveLength(1);
+      expect(srv.store.dailyMetrics).toHaveLength(0);
+    } finally {
+      await other.close();
+    }
+  });
+
   it('wipe deletes every row across all namespaces', async () => {
     const client = createSyncClient();
     await client.sync({
