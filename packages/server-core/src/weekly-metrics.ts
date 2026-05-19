@@ -13,7 +13,8 @@ export interface WeeklyMetricsRangeOptions {
 }
 
 export interface WeeklyMetricsStore {
-  upsertBatch(rows: readonly WeeklyMetricWrite[], serverNowMs: number): Promise<number>;
+  upsertBatch(rows: readonly WeeklyMetricWrite[], serverNowMs: number): Promise<number[]>;
+  deleteBatch(ids: readonly number[]): Promise<number[]>;
   fetchSince(opts: WeeklyMetricsListOptions): Promise<WeeklyMetricRow[]>;
   fetchRange(opts: WeeklyMetricsRangeOptions): Promise<WeeklyMetricRow[]>;
 }

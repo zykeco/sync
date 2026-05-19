@@ -12,7 +12,8 @@ export interface SleepSessionsRangeOptions {
 }
 
 export interface SleepSessionsStore {
-  upsertBatch(rows: readonly SleepSessionWrite[], serverNowMs: number): Promise<number>;
+  upsertBatch(rows: readonly SleepSessionWrite[], serverNowMs: number): Promise<number[]>;
+  deleteBatch(ids: readonly number[]): Promise<number[]>;
   fetchSince(opts: SleepSessionsListOptions): Promise<SleepSessionRow[]>;
   fetchRange(opts: SleepSessionsRangeOptions): Promise<SleepSessionRow[]>;
 }

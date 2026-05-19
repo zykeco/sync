@@ -31,16 +31,23 @@ try {
     data: {
       dailyMetrics: [
         {
-          id: 'dm_2026-05-18',
-          date: '2026-05-18',
-          steps: 8421,
-          updatedAtMs: Date.now(),
+          id: 172,
+          isoDate: '2026-05-18',
+          metricKey: 'steps',
+          value: 8421,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
         },
       ],
     },
+    // Hard-delete by id, runs before upserts. Missing ids are silent successes.
+    deletions: {
+      dailyMetrics: [171, 178],
+    },
   });
 
-  console.log(result.written); // { dailyMetrics: 1, weeklyMetrics: 0, sleepSessions: 0 }
+  console.log(result.stored.dailyMetrics); // [172]
+  console.log(result.deleted.dailyMetrics); // [171, 178]
   console.log(result.serverNowMs); // server clock at ack time
 } catch (err) {
   if (err instanceof SyncClientError) {
@@ -63,12 +70,13 @@ Returns a stateful client. Reuse the same instance across calls — it remembers
 
 ### `client.sync(options): Promise<PushResult>`
 
-| Option       | Type                                 | Required | Description                                                                            |
-| ------------ | ------------------------------------ | -------- | -------------------------------------------------------------------------------------- |
-| `url`        | `string`                             | yes      | Base URL of the sync server. Trailing slashes are normalized away.                     |
-| `secret`     | `string`                             | yes      | Write-secret configured on the sync server.                                            |
-| `data`       | `SyncData`                           | yes      | One or more namespaces to push (see below).                                            |
-| `onProgress` | `(event: SyncProgressEvent) => void` | no       | Receives lifecycle events: `verifying`, `authenticating`, `pushing`, `pushed`, `done`. |
+| Option       | Type                                 | Required | Description                                                                                                   |
+| ------------ | ------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------- |
+| `url`        | `string`                             | yes      | Base URL of the sync server. Trailing slashes are normalized away.                                            |
+| `secret`     | `string`                             | yes      | Write-secret configured on the sync server.                                                                   |
+| `data`       | `SyncData`                           | no       | One or more namespaces to upsert (see below).                                                                 |
+| `deletions`  | `SyncDeletions`                      | no       | Per-namespace ids to hard-delete. Runs before upserts. Missing ids are silent successes.                      |
+| `onProgress` | `(event: SyncProgressEvent) => void` | no       | Receives lifecycle events: `verifying`, `authenticating`, `deleting`, `deleted`, `pushing`, `pushed`, `done`. |
 
 `token` is reserved for a future SaaS auth flow and currently rejected.
 
@@ -90,10 +98,9 @@ Types are re-exported from `@zykeco/sync-protocol`. Empty arrays (or omitted key
 
 ```ts
 interface SleepSessionWrite {
-  id: string; // client-generated stable id (CUID/UUID)
+  id: number; // client-generated integer id
   isoDate: string; // YYYY-MM-DD
-  updatedAtMs: number; // last-write-wins clock
-  deletedAtMs?: number | null; // tombstone — null/omitted = live
+  updatedAt: number; // epoch ms, used as last-write-wins clock
   payloadVersion: number; // starts at 1
   payload: Record<string, unknown>; // owned by the client
 }
@@ -110,9 +117,9 @@ await client.sync({
   data: {
     sleepSessions: [
       makeSleepSessionWrite({
-        id: 'ss_2026-05-17_night',
+        id: 41,
         isoDate: '2026-05-17',
-        updatedAtMs: Date.now(),
+        updatedAt: Date.now(),
         payload: {
           type: 'night',
           sleepOnsetS: 1747459200,
@@ -129,24 +136,41 @@ await client.sync({
 });
 ```
 
-Soft-delete by sending the same `id` again with `deletedAtMs` set — peers see the tombstone on the next delta-sync.
+The server applies **last-write-wins**: an incoming row with `updatedAt <= stored.updatedAt` is silently ignored.
 
-The server applies **last-write-wins**: an incoming row with `updatedAtMs <= stored.updatedAtMs` is silently ignored.
+Hard-delete via the top-level `deletions.sleepSessions: number[]` field on `sync()`.
+
+#### `SyncDeletions`
+
+```ts
+interface SyncDeletions {
+  dailyMetrics?: number[];
+  weeklyMetrics?: number[];
+  sleepSessions?: number[];
+}
+```
+
+Per-namespace ids to hard-delete. Deletions are sent **before** upserts and are silently idempotent — deleting a non-existent id is not an error.
 
 #### `PushResult`
 
 ```ts
 interface PushResult {
-  written: {
-    dailyMetrics: number;
-    weeklyMetrics: number;
-    sleepSessions: number;
+  stored: {
+    dailyMetrics: number[];
+    weeklyMetrics: number[];
+    sleepSessions: number[];
+  };
+  deleted: {
+    dailyMetrics: number[];
+    weeklyMetrics: number[];
+    sleepSessions: number[];
   };
   serverNowMs: number;
 }
 ```
 
-`written[namespace]` is the count the server accepted (idempotent — duplicate ids are deduped on the server side).
+`stored[namespace]` and `deleted[namespace]` are the **ids** the server accepted (idempotent — duplicates are deduped).
 
 ### `client.state`
 

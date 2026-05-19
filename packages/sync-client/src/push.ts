@@ -1,5 +1,6 @@
 import {
   DailyMetricsBatchAck,
+  DeletionsBatchAck,
   SleepSessionsBatchAck,
   WeeklyMetricsBatchAck,
   type DailyMetricWrite,
@@ -17,41 +18,59 @@ export interface SyncData {
   sleepSessions?: SleepSessionWrite[];
 }
 
+export interface SyncDeletions {
+  dailyMetrics?: number[];
+  weeklyMetrics?: number[];
+  sleepSessions?: number[];
+}
+
 export interface PushResult {
-  written: { dailyMetrics: number; weeklyMetrics: number; sleepSessions: number };
+  stored: { dailyMetrics: number[]; weeklyMetrics: number[]; sleepSessions: number[] };
+  deleted: { dailyMetrics: number[]; weeklyMetrics: number[]; sleepSessions: number[] };
   serverNowMs: number;
 }
 
 export type PushProgress =
+  | { phase: 'deleting'; namespace: SyncNamespace; count: number }
+  | { phase: 'deleted'; namespace: SyncNamespace; deleted: number }
   | { phase: 'pushing'; namespace: SyncNamespace; count: number }
-  | { phase: 'pushed'; namespace: SyncNamespace; written: number };
+  | { phase: 'pushed'; namespace: SyncNamespace; stored: number };
 
 interface NamespaceSpec {
   namespace: SyncNamespace;
-  path: string;
-  schema: TSchema;
+  batchPath: string;
+  deletePath: string;
+  batchSchema: TSchema;
 }
 
 const NAMESPACES: Record<SyncNamespace, NamespaceSpec> = {
   dailyMetrics: {
     namespace: 'dailyMetrics',
-    path: '/v1/sync/daily-metrics/batch',
-    schema: DailyMetricsBatchAck,
+    batchPath: '/v1/sync/daily-metrics/batch',
+    deletePath: '/v1/sync/daily-metrics/delete',
+    batchSchema: DailyMetricsBatchAck,
   },
   weeklyMetrics: {
     namespace: 'weeklyMetrics',
-    path: '/v1/sync/weekly-metrics/batch',
-    schema: WeeklyMetricsBatchAck,
+    batchPath: '/v1/sync/weekly-metrics/batch',
+    deletePath: '/v1/sync/weekly-metrics/delete',
+    batchSchema: WeeklyMetricsBatchAck,
   },
   sleepSessions: {
     namespace: 'sleepSessions',
-    path: '/v1/sync/sleep-sessions/batch',
-    schema: SleepSessionsBatchAck,
+    batchPath: '/v1/sync/sleep-sessions/batch',
+    deletePath: '/v1/sync/sleep-sessions/delete',
+    batchSchema: SleepSessionsBatchAck,
   },
 };
 
 interface BatchAckShape {
-  written: number;
+  stored: number[];
+  serverNowMs: number;
+}
+
+interface DeleteAckShape {
+  deleted: number[];
   serverNowMs: number;
 }
 
@@ -64,15 +83,65 @@ async function pushOne(
   onProgress?: (event: PushProgress) => void,
 ): Promise<{ namespace: SyncNamespace; ack: BatchAckShape }> {
   onProgress?.({ phase: 'pushing', namespace: spec.namespace, count: rows.length });
-  const ack = (await fetchJson(spec.schema, fetchAdapter, {
-    url: `${baseUrl}${spec.path}`,
+  const ack = (await fetchJson(spec.batchSchema, fetchAdapter, {
+    url: `${baseUrl}${spec.batchPath}`,
     method: 'POST',
     bearer: credential,
     body: { rows },
     namespace: spec.namespace,
   })) as BatchAckShape;
-  onProgress?.({ phase: 'pushed', namespace: spec.namespace, written: ack.written });
+  onProgress?.({ phase: 'pushed', namespace: spec.namespace, stored: ack.stored.length });
   return { namespace: spec.namespace, ack };
+}
+
+async function deleteOne(
+  fetchAdapter: FetchAdapter,
+  baseUrl: string,
+  credential: string,
+  spec: NamespaceSpec,
+  ids: number[],
+  onProgress?: (event: PushProgress) => void,
+): Promise<{ namespace: SyncNamespace; ack: DeleteAckShape }> {
+  onProgress?.({ phase: 'deleting', namespace: spec.namespace, count: ids.length });
+  const ack = (await fetchJson(DeletionsBatchAck, fetchAdapter, {
+    url: `${baseUrl}${spec.deletePath}`,
+    method: 'POST',
+    bearer: credential,
+    body: { ids },
+    namespace: spec.namespace,
+  })) as DeleteAckShape;
+  onProgress?.({ phase: 'deleted', namespace: spec.namespace, deleted: ack.deleted.length });
+  return { namespace: spec.namespace, ack };
+}
+
+function collectFailures(
+  settled: PromiseSettledResult<{ namespace: SyncNamespace; ack: { serverNowMs: number } }>[],
+): SyncClientError[] {
+  const failures: SyncClientError[] = [];
+  for (const r of settled) {
+    if (r.status === 'rejected') {
+      const err = r.reason;
+      failures.push(
+        err instanceof SyncClientError
+          ? err
+          : new SyncClientError({ code: 'fetch_failed', message: String(err), cause: err }),
+      );
+    }
+  }
+  return failures;
+}
+
+function throwIfFailures(failures: SyncClientError[]): void {
+  if (failures.length === 0) return;
+  const namespaces = failures.map((f) => f.namespace ?? 'unknown').join(', ');
+  const first = failures[0]!;
+  throw new SyncClientError({
+    code: first.code,
+    message: `Sync failed for: ${namespaces} — ${first.message}`,
+    ...(first.status !== undefined ? { status: first.status } : {}),
+    ...(first.namespace !== undefined ? { namespace: first.namespace } : {}),
+    cause: first,
+  });
 }
 
 export async function pushAll(
@@ -80,15 +149,41 @@ export async function pushAll(
   baseUrl: string,
   credential: string,
   data: SyncData,
+  deletions: SyncDeletions,
   onProgress?: (event: PushProgress) => void,
 ): Promise<PushResult> {
-  const tasks: Promise<{
-    namespace: SyncNamespace;
-    ack: { written: number; serverNowMs: number };
-  }>[] = [];
+  const result: PushResult = {
+    stored: { dailyMetrics: [], weeklyMetrics: [], sleepSessions: [] },
+    deleted: { dailyMetrics: [], weeklyMetrics: [], sleepSessions: [] },
+    serverNowMs: 0,
+  };
 
+  // Phase 1: deletions (run first, in parallel across namespaces).
+  const deleteTasks: Promise<{ namespace: SyncNamespace; ack: DeleteAckShape }>[] = [];
+  for (const ns of ['dailyMetrics', 'weeklyMetrics', 'sleepSessions'] as const) {
+    const ids = deletions[ns];
+    if (ids && ids.length > 0) {
+      deleteTasks.push(
+        deleteOne(fetchAdapter, baseUrl, credential, NAMESPACES[ns], ids, onProgress),
+      );
+    }
+  }
+  if (deleteTasks.length > 0) {
+    const settled = await Promise.allSettled(deleteTasks);
+    throwIfFailures(collectFailures(settled));
+    for (const r of settled) {
+      if (r.status === 'fulfilled') {
+        result.deleted[r.value.namespace] = r.value.ack.deleted;
+        if (r.value.ack.serverNowMs > result.serverNowMs)
+          result.serverNowMs = r.value.ack.serverNowMs;
+      }
+    }
+  }
+
+  // Phase 2: upserts (in parallel across namespaces).
+  const pushTasks: Promise<{ namespace: SyncNamespace; ack: BatchAckShape }>[] = [];
   if (data.dailyMetrics && data.dailyMetrics.length > 0) {
-    tasks.push(
+    pushTasks.push(
       pushOne(
         fetchAdapter,
         baseUrl,
@@ -100,7 +195,7 @@ export async function pushAll(
     );
   }
   if (data.weeklyMetrics && data.weeklyMetrics.length > 0) {
-    tasks.push(
+    pushTasks.push(
       pushOne(
         fetchAdapter,
         baseUrl,
@@ -112,7 +207,7 @@ export async function pushAll(
     );
   }
   if (data.sleepSessions && data.sleepSessions.length > 0) {
-    tasks.push(
+    pushTasks.push(
       pushOne(
         fetchAdapter,
         baseUrl,
@@ -124,37 +219,17 @@ export async function pushAll(
     );
   }
 
-  const settled = await Promise.allSettled(tasks);
-
-  const written = { dailyMetrics: 0, weeklyMetrics: 0, sleepSessions: 0 };
-  let serverNowMs = 0;
-  const failures: SyncClientError[] = [];
-
-  for (const r of settled) {
-    if (r.status === 'fulfilled') {
-      written[r.value.namespace] = r.value.ack.written;
-      if (r.value.ack.serverNowMs > serverNowMs) serverNowMs = r.value.ack.serverNowMs;
-    } else {
-      const err = r.reason;
-      failures.push(
-        err instanceof SyncClientError
-          ? err
-          : new SyncClientError({ code: 'fetch_failed', message: String(err), cause: err }),
-      );
+  if (pushTasks.length > 0) {
+    const settled = await Promise.allSettled(pushTasks);
+    throwIfFailures(collectFailures(settled));
+    for (const r of settled) {
+      if (r.status === 'fulfilled') {
+        result.stored[r.value.namespace] = r.value.ack.stored;
+        if (r.value.ack.serverNowMs > result.serverNowMs)
+          result.serverNowMs = r.value.ack.serverNowMs;
+      }
     }
   }
 
-  if (failures.length > 0) {
-    const namespaces = failures.map((f) => f.namespace ?? 'unknown').join(', ');
-    const first = failures[0]!;
-    throw new SyncClientError({
-      code: first.code,
-      message: `Sync failed for: ${namespaces} — ${first.message}`,
-      ...(first.status !== undefined ? { status: first.status } : {}),
-      ...(first.namespace !== undefined ? { namespace: first.namespace } : {}),
-      cause: first,
-    });
-  }
-
-  return { written, serverNowMs };
+  return result;
 }

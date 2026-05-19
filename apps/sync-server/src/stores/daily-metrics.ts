@@ -4,48 +4,53 @@ import type {
   DailyMetricsStore,
 } from '@zykeco/server-core';
 import type { DailyMetricRow, DailyMetricWrite } from '@zykeco/sync-protocol';
-import { and, asc, between, eq, gt, sql } from 'drizzle-orm';
+import { and, asc, between, eq, gt, inArray, sql } from 'drizzle-orm';
 
 import type { Db } from '../db/client.js';
 import { dailyMetrics } from '../db/schema.js';
 
 export function createDailyMetricsStore(db: Db): DailyMetricsStore {
   return {
-    async upsertBatch(rows: readonly DailyMetricWrite[], serverNowMs: number): Promise<number> {
-      if (rows.length === 0) return 0;
+    async upsertBatch(rows: readonly DailyMetricWrite[], serverNowMs: number): Promise<number[]> {
+      if (rows.length === 0) return [];
       const values = rows.map((r) => ({
+        id: r.id,
         isoDate: r.isoDate,
         metricKey: r.metricKey,
         value: r.value,
-        createdAtMs: r.createdAtMs,
-        updatedAtMs: r.updatedAtMs,
-        receivedAtMs: serverNowMs,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+        receivedAt: serverNowMs,
       }));
       await db
         .insert(dailyMetrics)
         .values(values)
         .onConflictDoUpdate({
-          target: [dailyMetrics.isoDate, dailyMetrics.metricKey],
+          target: dailyMetrics.id,
           set: {
+            isoDate: sql`excluded.iso_date`,
+            metricKey: sql`excluded.metric_key`,
             value: sql`excluded.value`,
-            createdAtMs: sql`excluded.created_at_ms`,
-            updatedAtMs: sql`excluded.updated_at_ms`,
-            receivedAtMs: sql`excluded.received_at_ms`,
+            createdAt: sql`excluded.created_at`,
+            updatedAt: sql`excluded.updated_at`,
+            receivedAt: sql`excluded.received_at`,
           },
         });
-      return rows.length;
+      return rows.map((r) => r.id);
+    },
+
+    async deleteBatch(ids: readonly number[]): Promise<number[]> {
+      if (ids.length === 0) return [];
+      await db.delete(dailyMetrics).where(inArray(dailyMetrics.id, [...ids]));
+      return [...ids];
     },
 
     async fetchSince({ sinceMs, limit }: DailyMetricsListOptions): Promise<DailyMetricRow[]> {
       return db
         .select()
         .from(dailyMetrics)
-        .where(gt(dailyMetrics.receivedAtMs, sinceMs))
-        .orderBy(
-          asc(dailyMetrics.receivedAtMs),
-          asc(dailyMetrics.isoDate),
-          asc(dailyMetrics.metricKey),
-        )
+        .where(gt(dailyMetrics.receivedAt, sinceMs))
+        .orderBy(asc(dailyMetrics.receivedAt), asc(dailyMetrics.id))
         .limit(limit);
     },
 

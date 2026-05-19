@@ -6,7 +6,7 @@ export type {
   SyncProgressEvent,
   CreateSyncClientOptions,
 } from './client.js';
-export type { SyncData, PushResult } from './push.js';
+export type { SyncData, SyncDeletions, PushResult } from './push.js';
 export type { FetchAdapter } from './http.js';
 export { SyncClientError } from './errors.js';
 export type { SyncClientErrorCode, SyncNamespace } from './errors.js';

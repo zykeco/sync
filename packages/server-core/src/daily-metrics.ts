@@ -13,7 +13,10 @@ export interface DailyMetricsRangeOptions {
 }
 
 export interface DailyMetricsStore {
-  upsertBatch(rows: readonly DailyMetricWrite[], serverNowMs: number): Promise<number>;
+  /** Upserts rows by id. Returns the ids that were stored. */
+  upsertBatch(rows: readonly DailyMetricWrite[], serverNowMs: number): Promise<number[]>;
+  /** Hard-deletes rows by id. Missing ids are silent successes. Returns ids processed. */
+  deleteBatch(ids: readonly number[]): Promise<number[]>;
   fetchSince(opts: DailyMetricsListOptions): Promise<DailyMetricRow[]>;
   fetchRange(opts: DailyMetricsRangeOptions): Promise<DailyMetricRow[]>;
 }

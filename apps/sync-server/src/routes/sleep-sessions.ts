@@ -1,5 +1,5 @@
 import type { AuthConfig, SleepSessionsStore } from '@zykeco/server-core';
-import { SleepSessionsBatchWrite } from '@zykeco/sync-protocol';
+import { DeletionsBatchWrite, SleepSessionsBatchWrite } from '@zykeco/sync-protocol';
 import { Hono } from 'hono';
 
 import { requireAuth } from './auth.js';
@@ -12,8 +12,15 @@ export function sleepSessionsRoutes(store: SleepSessionsStore, auth: AuthConfig)
     const body = await parseJsonBody(c, SleepSessionsBatchWrite);
     if (body instanceof Response) return body;
     const serverNowMs = Date.now();
-    const written = await store.upsertBatch(body.rows, serverNowMs);
-    return c.json({ written, serverNowMs });
+    const stored = await store.upsertBatch(body.rows, serverNowMs);
+    return c.json({ stored, serverNowMs });
+  });
+
+  app.post('/delete', requireAuth('write', auth), async (c) => {
+    const body = await parseJsonBody(c, DeletionsBatchWrite);
+    if (body instanceof Response) return body;
+    const deleted = await store.deleteBatch(body.ids);
+    return c.json({ deleted, serverNowMs: Date.now() });
   });
 
   app.get('/', requireAuth('read', auth), async (c) => {

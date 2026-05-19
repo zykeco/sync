@@ -1,25 +1,27 @@
 import { Type, type Static } from '@sinclair/typebox';
 
-import { BatchAck, IsoDate, MetricKey, UnixMs } from './common.js';
-
-export const DailyMetricRow = Type.Object({
-  isoDate: IsoDate,
-  metricKey: MetricKey,
-  value: Type.Number(),
-  createdAtMs: UnixMs,
-  updatedAtMs: UnixMs,
-  receivedAtMs: UnixMs,
-});
-export type DailyMetricRow = Static<typeof DailyMetricRow>;
+import { BatchAck, EntityId, IsoDate, MetricKey, UnixMs } from './common.js';
 
 export const DailyMetricWrite = Type.Object({
+  id: EntityId,
   isoDate: IsoDate,
   metricKey: MetricKey,
   value: Type.Number(),
-  createdAtMs: UnixMs,
-  updatedAtMs: UnixMs,
+  createdAt: UnixMs,
+  updatedAt: UnixMs,
 });
 export type DailyMetricWrite = Static<typeof DailyMetricWrite>;
+
+export const DailyMetricRow = Type.Object({
+  id: EntityId,
+  isoDate: IsoDate,
+  metricKey: MetricKey,
+  value: Type.Number(),
+  createdAt: UnixMs,
+  updatedAt: UnixMs,
+  receivedAt: UnixMs,
+});
+export type DailyMetricRow = Static<typeof DailyMetricRow>;
 
 export const DailyMetricsBatchWrite = Type.Object({
   rows: Type.Array(DailyMetricWrite, { maxItems: 500 }),

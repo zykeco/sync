@@ -4,7 +4,7 @@ import type {
   SleepSessionsStore,
 } from '@zykeco/server-core';
 import type { SleepSessionRow, SleepSessionWrite } from '@zykeco/sync-protocol';
-import { and, asc, between, gt, isNull, sql } from 'drizzle-orm';
+import { asc, between, gt, inArray, sql } from 'drizzle-orm';
 
 import type { Db } from '../db/client.js';
 import { sleepSessions } from '../db/schema.js';
@@ -12,28 +12,25 @@ import { sleepSessions } from '../db/schema.js';
 type Row = typeof sleepSessions.$inferSelect;
 
 function rowToWire(r: Row): SleepSessionRow {
-  const out: SleepSessionRow = {
+  return {
     id: r.id,
     isoDate: r.isoDate,
-    updatedAtMs: r.updatedAtMs,
+    updatedAt: r.updatedAt,
     payloadVersion: r.payloadVersion,
     payload: (r.payload as Record<string, unknown>) ?? {},
-    receivedAtMs: r.receivedAtMs,
+    receivedAt: r.receivedAt,
   };
-  if (r.deletedAtMs !== null) out.deletedAtMs = r.deletedAtMs;
-  return out;
 }
 
 export function createSleepSessionsStore(db: Db): SleepSessionsStore {
   return {
-    async upsertBatch(rows: readonly SleepSessionWrite[], serverNowMs: number): Promise<number> {
-      if (rows.length === 0) return 0;
+    async upsertBatch(rows: readonly SleepSessionWrite[], serverNowMs: number): Promise<number[]> {
+      if (rows.length === 0) return [];
       const values = rows.map((r) => ({
         id: r.id,
         isoDate: r.isoDate,
-        updatedAtMs: r.updatedAtMs,
-        deletedAtMs: r.deletedAtMs ?? null,
-        receivedAtMs: serverNowMs,
+        updatedAt: r.updatedAt,
+        receivedAt: serverNowMs,
         payloadVersion: r.payloadVersion,
         payload: r.payload,
       }));
@@ -44,24 +41,29 @@ export function createSleepSessionsStore(db: Db): SleepSessionsStore {
           target: sleepSessions.id,
           set: {
             isoDate: sql`excluded.iso_date`,
-            updatedAtMs: sql`excluded.updated_at_ms`,
-            deletedAtMs: sql`excluded.deleted_at_ms`,
-            receivedAtMs: sql`excluded.received_at_ms`,
+            updatedAt: sql`excluded.updated_at`,
+            receivedAt: sql`excluded.received_at`,
             payloadVersion: sql`excluded.payload_version`,
             payload: sql`excluded.payload`,
           },
           // LWW guard — older writes are ignored.
-          where: sql`excluded.updated_at_ms > ${sleepSessions.updatedAtMs}`,
+          where: sql`excluded.updated_at > ${sleepSessions.updatedAt}`,
         });
-      return rows.length;
+      return rows.map((r) => r.id);
+    },
+
+    async deleteBatch(ids: readonly number[]): Promise<number[]> {
+      if (ids.length === 0) return [];
+      await db.delete(sleepSessions).where(inArray(sleepSessions.id, [...ids]));
+      return [...ids];
     },
 
     async fetchSince({ sinceMs, limit }: SleepSessionsListOptions): Promise<SleepSessionRow[]> {
       const rows = await db
         .select()
         .from(sleepSessions)
-        .where(gt(sleepSessions.receivedAtMs, sinceMs))
-        .orderBy(asc(sleepSessions.receivedAtMs), asc(sleepSessions.id))
+        .where(gt(sleepSessions.receivedAt, sinceMs))
+        .orderBy(asc(sleepSessions.receivedAt), asc(sleepSessions.id))
         .limit(limit);
       return rows.map(rowToWire);
     },
@@ -74,9 +76,7 @@ export function createSleepSessionsStore(db: Db): SleepSessionsStore {
       const rows = await db
         .select()
         .from(sleepSessions)
-        .where(
-          and(between(sleepSessions.isoDate, fromIso, toIso), isNull(sleepSessions.deletedAtMs)),
-        )
+        .where(between(sleepSessions.isoDate, fromIso, toIso))
         .orderBy(asc(sleepSessions.isoDate), asc(sleepSessions.id))
         .limit(limit);
       return rows.map(rowToWire);

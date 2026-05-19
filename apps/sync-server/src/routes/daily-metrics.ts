@@ -1,6 +1,5 @@
-import type { AuthConfig } from '@zykeco/server-core';
-import type { DailyMetricsStore } from '@zykeco/server-core';
-import { DailyMetricsBatchWrite } from '@zykeco/sync-protocol';
+import type { AuthConfig, DailyMetricsStore } from '@zykeco/server-core';
+import { DailyMetricsBatchWrite, DeletionsBatchWrite } from '@zykeco/sync-protocol';
 import { Hono } from 'hono';
 
 import { requireAuth } from './auth.js';
@@ -13,8 +12,15 @@ export function dailyMetricsRoutes(store: DailyMetricsStore, auth: AuthConfig): 
     const body = await parseJsonBody(c, DailyMetricsBatchWrite);
     if (body instanceof Response) return body;
     const serverNowMs = Date.now();
-    const written = await store.upsertBatch(body.rows, serverNowMs);
-    return c.json({ written, serverNowMs });
+    const stored = await store.upsertBatch(body.rows, serverNowMs);
+    return c.json({ stored, serverNowMs });
+  });
+
+  app.post('/delete', requireAuth('write', auth), async (c) => {
+    const body = await parseJsonBody(c, DeletionsBatchWrite);
+    if (body instanceof Response) return body;
+    const deleted = await store.deleteBatch(body.ids);
+    return c.json({ deleted, serverNowMs: Date.now() });
   });
 
   app.get('/', requireAuth('read', auth), async (c) => {

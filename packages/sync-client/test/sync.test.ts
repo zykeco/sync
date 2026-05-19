@@ -30,14 +30,14 @@ describe('createSyncClient', () => {
     });
 
     expect(client.state).toBe('ready');
-    expect(result.written).toEqual({ dailyMetrics: 0, weeklyMetrics: 0, sleepSessions: 0 });
+    expect(result.stored).toEqual({ dailyMetrics: [], weeklyMetrics: [], sleepSessions: [] });
+    expect(result.deleted).toEqual({ dailyMetrics: [], weeklyMetrics: [], sleepSessions: [] });
     expect(events.map((e) => e.phase)).toEqual(['verifying', 'authenticating', 'done']);
 
-    // no batch POSTs fired
     expect(srv.requests.filter((r) => r.path.endsWith('/batch'))).toHaveLength(0);
   });
 
-  it('single-namespace push writes to server', async () => {
+  it('single-namespace push writes to server and returns stored ids', async () => {
     const client = createSyncClient();
     const row = sampleDailyMetric();
     const result = await client.sync({
@@ -46,9 +46,10 @@ describe('createSyncClient', () => {
       data: { dailyMetrics: [row] },
     });
 
-    expect(result.written.dailyMetrics).toBe(1);
+    expect(result.stored.dailyMetrics).toEqual([row.id]);
     expect(srv.store.dailyMetrics).toHaveLength(1);
     expect(srv.store.dailyMetrics[0]).toMatchObject({
+      id: row.id,
       isoDate: row.isoDate,
       metricKey: row.metricKey,
       value: row.value,
@@ -57,32 +58,22 @@ describe('createSyncClient', () => {
 
   it('multi-namespace fan-out writes all in parallel', async () => {
     const client = createSyncClient();
+    const dm = sampleDailyMetric();
+    const ss = sampleSleepSession();
     const result = await client.sync({
       url: srv.url,
       secret: srv.writeSecret,
-      data: {
-        dailyMetrics: [sampleDailyMetric()],
-        sleepSessions: [sampleSleepSession()],
-      },
+      data: { dailyMetrics: [dm], sleepSessions: [ss] },
     });
 
-    expect(result.written.dailyMetrics).toBe(1);
-    expect(result.written.sleepSessions).toBe(1);
-    expect(result.written.weeklyMetrics).toBe(0);
-    expect(srv.store.dailyMetrics).toHaveLength(1);
-    expect(srv.store.sleepSessions).toHaveLength(1);
-    expect(srv.store.weeklyMetrics).toHaveLength(0);
+    expect(result.stored.dailyMetrics).toEqual([dm.id]);
+    expect(result.stored.sleepSessions).toEqual([ss.id]);
+    expect(result.stored.weeklyMetrics).toEqual([]);
   });
 
   it('short-circuits setup/auth on repeat call with same url+secret', async () => {
     const client = createSyncClient();
-    const events1: SyncProgressEvent[] = [];
-    await client.sync({
-      url: srv.url,
-      secret: srv.writeSecret,
-      data: {},
-      onProgress: (e) => events1.push(e),
-    });
+    await client.sync({ url: srv.url, secret: srv.writeSecret, data: {} });
 
     const events2: SyncProgressEvent[] = [];
     await client.sync({
@@ -132,7 +123,6 @@ describe('createSyncClient', () => {
     const slow = await startTestServer({ batchDelayMs: 50 });
     try {
       const client = createSyncClient();
-      // warm up handshake
       await client.sync({ url: slow.url, secret: slow.writeSecret, data: {} });
 
       const a = client.sync({
@@ -148,7 +138,6 @@ describe('createSyncClient', () => {
 
       await Promise.all([a, b]);
 
-      // Check that the two daily batches did not overlap in flight on the server.
       const batchReqs = slow.requests.filter((r) => r.path.endsWith('/daily-metrics/batch'));
       expect(batchReqs).toHaveLength(2);
       expect(slow.store.dailyMetrics).toHaveLength(2);
@@ -157,42 +146,70 @@ describe('createSyncClient', () => {
     }
   });
 
-  it('sleep session LWW: older updatedAtMs does not overwrite newer row', async () => {
+  it('sleep session LWW: older updatedAt does not overwrite newer row', async () => {
     const client = createSyncClient();
-    const id = 'ss_lww_test';
-    const isoDate = '2026-05-17';
-    const newer = sampleSleepSession({ id, isoDate, updatedAtMs: 2000 });
-    const older = sampleSleepSession({ id, isoDate, updatedAtMs: 1000 });
+    const newer = sampleSleepSession({ id: 9001, updatedAt: 2000 });
+    const older = sampleSleepSession({ id: 9001, updatedAt: 1000 });
     await client.sync({ url: srv.url, secret: srv.writeSecret, data: { sleepSessions: [newer] } });
     await client.sync({ url: srv.url, secret: srv.writeSecret, data: { sleepSessions: [older] } });
     expect(srv.store.sleepSessions).toHaveLength(1);
-    expect(srv.store.sleepSessions[0]!.updatedAtMs).toBe(2000);
+    expect(srv.store.sleepSessions[0]!.updatedAt).toBe(2000);
   });
 
-  it('sleep session tombstone propagates through fetchSince', async () => {
+  it('weekly metric round-trips with stored ids', async () => {
     const client = createSyncClient();
-    const id = 'ss_tombstone_test';
-    const isoDate = '2026-05-17';
-    const live = sampleSleepSession({ id, isoDate, updatedAtMs: 1000 });
-    const tombstone = sampleSleepSession({ id, isoDate, updatedAtMs: 2000, deletedAtMs: 2000 });
-    await client.sync({ url: srv.url, secret: srv.writeSecret, data: { sleepSessions: [live] } });
+    const row = sampleWeeklyMetric();
+    const result = await client.sync({
+      url: srv.url,
+      secret: srv.writeSecret,
+      data: { weeklyMetrics: [row] },
+    });
+    expect(result.stored.weeklyMetrics).toEqual([row.id]);
+    expect(srv.store.weeklyMetrics).toHaveLength(1);
+  });
+
+  it('deletions run before upserts and echo ids', async () => {
+    const client = createSyncClient();
+    // seed
+    const seedA = sampleDailyMetric({ id: 100, isoDate: '2026-05-10', metricKey: 'a' });
+    const seedB = sampleDailyMetric({ id: 101, isoDate: '2026-05-10', metricKey: 'b' });
     await client.sync({
       url: srv.url,
       secret: srv.writeSecret,
-      data: { sleepSessions: [tombstone] },
+      data: { dailyMetrics: [seedA, seedB] },
     });
-    expect(srv.store.sleepSessions).toHaveLength(1);
-    expect(srv.store.sleepSessions[0]!.deletedAtMs).toBe(2000);
+
+    // delete seedA, push new row in same call
+    const newRow = sampleDailyMetric({ id: 102, isoDate: '2026-05-11', metricKey: 'c' });
+    const result = await client.sync({
+      url: srv.url,
+      secret: srv.writeSecret,
+      data: { dailyMetrics: [newRow] },
+      deletions: { dailyMetrics: [100] },
+    });
+
+    expect(result.deleted.dailyMetrics).toEqual([100]);
+    expect(result.stored.dailyMetrics).toEqual([102]);
+    expect(srv.store.dailyMetrics.map((r) => r.id).sort()).toEqual([101, 102]);
+
+    // verify delete request preceded batch request in the recorded log
+    const ops = srv.requests
+      .filter((r) => r.method === 'POST' && r.path.startsWith('/v1/sync/daily-metrics'))
+      .map((r) => r.path);
+    const lastDelete = ops.lastIndexOf('/v1/sync/daily-metrics/delete');
+    const lastBatch = ops.lastIndexOf('/v1/sync/daily-metrics/batch');
+    expect(lastDelete).toBeGreaterThanOrEqual(0);
+    expect(lastBatch).toBeGreaterThan(lastDelete);
   });
 
-  it('weekly metric round-trips', async () => {
+  it('deleting a non-existent id is silently ok', async () => {
     const client = createSyncClient();
     const result = await client.sync({
       url: srv.url,
       secret: srv.writeSecret,
-      data: { weeklyMetrics: [sampleWeeklyMetric()] },
+      deletions: { dailyMetrics: [99999], sleepSessions: [99998] },
     });
-    expect(result.written.weeklyMetrics).toBe(1);
-    expect(srv.store.weeklyMetrics).toHaveLength(1);
+    expect(result.deleted.dailyMetrics).toEqual([99999]);
+    expect(result.deleted.sleepSessions).toEqual([99998]);
   });
 });
