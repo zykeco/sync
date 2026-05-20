@@ -23,9 +23,27 @@ export interface McpAppRoutes {
   discovery: Hono;
 }
 
-function issuerFrom(reqUrl: string): string {
-  const u = new URL(reqUrl);
-  return `${u.protocol}//${u.host}`;
+interface RequestLike {
+  url: string;
+  header(name: string): string | undefined;
+}
+
+/**
+ * Derive the public-facing issuer URL from the request.
+ *
+ * When the server runs behind a reverse proxy (the common deployment shape:
+ * proxy terminates TLS, forwards plain HTTP), the request URL on the Node
+ * socket reads `http://internal-host`. We need the public `https://` URL for
+ * discovery + redirect targets, so trust `X-Forwarded-Proto` / `Host` if
+ * present. Multi-value headers ("https, http"): take the first hop.
+ */
+function issuerFrom(req: RequestLike): string {
+  const u = new URL(req.url);
+  const fwdProto = req.header('x-forwarded-proto')?.split(',')[0]?.trim();
+  const fwdHost = req.header('x-forwarded-host')?.split(',')[0]?.trim();
+  const proto = fwdProto || u.protocol.replace(':', '');
+  const host = fwdHost || u.host;
+  return `${proto}://${host}`;
 }
 
 function authMetadata(issuer: string): Record<string, unknown> {
@@ -73,7 +91,7 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
   // Kept under `/mcp/oauth/...` for backward compat with older clients.
   app.get('/oauth/.well-known/oauth-authorization-server', (c) => {
     addCorsHeaders(c);
-    return c.json(authMetadata(issuerFrom(c.req.url)));
+    return c.json(authMetadata(issuerFrom(c.req)));
   });
 
   // --- Dynamic Client Registration (RFC 7591) ------------------------------
@@ -306,8 +324,8 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
   // 401 / 405 / 204 response instead of a generic 404. A 404 on the resource
   // URL is interpreted as "server unreachable" by claude.ai.
 
-  function buildWwwAuthenticate(reqUrl: string, reason?: string): string {
-    const issuer = issuerFrom(reqUrl);
+  function buildWwwAuthenticate(req: RequestLike, reason?: string): string {
+    const issuer = issuerFrom(req);
     const errPart = reason ? ', error="invalid_token"' : '';
     return `Bearer realm="MCP"${errPart}, resource_metadata="${issuer}/.well-known/oauth-protected-resource"`;
   }
@@ -321,12 +339,12 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
     addCorsHeaders(c);
     const auth = c.req.header('authorization') ?? '';
     if (!auth.toLowerCase().startsWith('bearer ')) {
-      c.header('WWW-Authenticate', buildWwwAuthenticate(c.req.url));
+      c.header('WWW-Authenticate', buildWwwAuthenticate(c.req));
       return c.json({ error: 'unauthorized' }, 401);
     }
     const v = verifyToken(auth.slice(7).trim(), mcp);
     if (!v.ok) {
-      c.header('WWW-Authenticate', buildWwwAuthenticate(c.req.url, v.reason));
+      c.header('WWW-Authenticate', buildWwwAuthenticate(c.req, v.reason));
       return c.json({ error: 'unauthorized', reason: v.reason }, 401);
     }
     // Authenticated but we don't expose a server-to-client SSE stream — the
@@ -346,13 +364,13 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
     addCorsHeaders(c);
     const auth = c.req.header('authorization') ?? '';
     if (!auth.toLowerCase().startsWith('bearer ')) {
-      c.header('WWW-Authenticate', buildWwwAuthenticate(c.req.url));
+      c.header('WWW-Authenticate', buildWwwAuthenticate(c.req));
       return c.json({ error: 'unauthorized' }, 401);
     }
     const token = auth.slice(7).trim();
     const v = verifyToken(token, mcp);
     if (!v.ok) {
-      c.header('WWW-Authenticate', buildWwwAuthenticate(c.req.url, v.reason));
+      c.header('WWW-Authenticate', buildWwwAuthenticate(c.req, v.reason));
       return c.json({ error: 'unauthorized', reason: v.reason }, 401);
     }
 
@@ -380,17 +398,17 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
 
   discovery.get('/.well-known/oauth-authorization-server', (c) => {
     addCorsHeaders(c);
-    return c.json(authMetadata(issuerFrom(c.req.url)));
+    return c.json(authMetadata(issuerFrom(c.req)));
   });
   discovery.get('/.well-known/oauth-protected-resource', (c) => {
     addCorsHeaders(c);
-    return c.json(resourceMetadata(issuerFrom(c.req.url)));
+    return c.json(resourceMetadata(issuerFrom(c.req)));
   });
   // Per draft RFC 9728: the resource server may publish PRM at a path
   // matching the resource URL, e.g. /.well-known/oauth-protected-resource/mcp.
   discovery.get('/.well-known/oauth-protected-resource/mcp', (c) => {
     addCorsHeaders(c);
-    return c.json(resourceMetadata(issuerFrom(c.req.url)));
+    return c.json(resourceMetadata(issuerFrom(c.req)));
   });
 
   return { mcp: app, discovery };
