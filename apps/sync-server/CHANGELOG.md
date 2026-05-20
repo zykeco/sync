@@ -1,5 +1,23 @@
 # @zykeco/sync-server
 
+## 0.7.0
+
+### Minor Changes
+
+- [#11](https://github.com/zykeco/sync/pull/11) [`0cdd86c`](https://github.com/zykeco/sync/commit/0cdd86cc1ba51e8cfa1e1a6a09d8c1a33857bb0c) Thanks [@ps73](https://github.com/ps73)! - feat(mcp): add OAuth 2.1 authorization_code + PKCE flow
+
+  Adds full support for connecting interactive MCP clients (Claude.ai web,
+  Claude Desktop "Custom Connectors") to the sync server's MCP endpoint:
+  - Dynamic Client Registration (RFC 7591) at `POST /mcp/register`
+  - Authorization endpoint with consent screen at `GET/POST /mcp/authorize`
+  - PKCE S256 verification on `/mcp/oauth/token` with `grant_type=authorization_code`
+  - Discovery metadata at root-level `.well-known` paths (RFC 8414 + RFC 9728)
+  - `WWW-Authenticate: Bearer ... resource_metadata=...` header on 401 responses
+
+  The existing `client_credentials` grant continues to work for headless
+  agents. Client registrations are kept in-memory; restart the server and
+  re-add the connector if needed.
+
 ## 0.6.0
 
 ### Minor Changes
