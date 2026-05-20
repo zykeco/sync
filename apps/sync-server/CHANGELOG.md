@@ -1,5 +1,17 @@
 # @zykeco/sync-server
 
+## 0.5.0
+
+### Minor Changes
+
+- [`9cc1917`](https://github.com/zykeco/sync/commit/9cc19171501819de4a2be582ccf2137987c8fe68) Thanks [@ps73](https://github.com/ps73)! - Add sync support for five new namespaces: `user-timezones`, `user-profile`, `daily-stress-burden`, `heart-rate-minute`, and `hr-zone-history`. Each ships TypeBox wire schemas, a server-core `Store` interface, a libsql-backed store, `POST /batch` + `POST /delete` routes, and is included in `/wipe`. The `WipeAck.wiped` payload and `WipeResult` now include the five new counters.
+
+### Patch Changes
+
+- Updated dependencies [[`9cc1917`](https://github.com/zykeco/sync/commit/9cc19171501819de4a2be582ccf2137987c8fe68)]:
+  - @zykeco/sync-protocol@0.5.0
+  - @zykeco/server-core@0.5.0
+
 ## 0.4.0
 
 ### Minor Changes
