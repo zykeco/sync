@@ -30,8 +30,18 @@ describe('createSyncClient', () => {
     });
 
     expect(client.state).toBe('ready');
-    expect(result.stored).toEqual({ dailyMetrics: [], weeklyMetrics: [], sleepSessions: [] });
-    expect(result.deleted).toEqual({ dailyMetrics: [], weeklyMetrics: [], sleepSessions: [] });
+    const emptyMap = {
+      dailyMetrics: [],
+      weeklyMetrics: [],
+      sleepSessions: [],
+      userTimezones: [],
+      userProfile: [],
+      dailyStressBurden: [],
+      heartRateMinute: [],
+      hrZoneHistory: [],
+    };
+    expect(result.stored).toEqual(emptyMap);
+    expect(result.deleted).toEqual(emptyMap);
     expect(events.map((e) => e.phase)).toEqual(['verifying', 'authenticating', 'done']);
 
     // auth probe is one empty batch; no rows written
@@ -258,7 +268,16 @@ describe('createSyncClient', () => {
     expect(srv.store.dailyMetrics.length).toBe(2);
 
     const result = await client.wipe({ url: srv.url, secret: srv.writeSecret });
-    expect(result.wiped).toEqual({ dailyMetrics: 2, weeklyMetrics: 1, sleepSessions: 3 });
+    expect(result.wiped).toEqual({
+      dailyMetrics: 2,
+      weeklyMetrics: 1,
+      sleepSessions: 3,
+      userTimezones: 0,
+      userProfile: 0,
+      dailyStressBurden: 0,
+      heartRateMinute: 0,
+      hrZoneHistory: 0,
+    });
     expect(srv.store.dailyMetrics).toHaveLength(0);
     expect(srv.store.weeklyMetrics).toHaveLength(0);
     expect(srv.store.sleepSessions).toHaveLength(0);

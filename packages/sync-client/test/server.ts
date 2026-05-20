@@ -151,6 +151,11 @@ export async function startTestServer(
       dailyMetrics: store.dailyMetrics.length,
       weeklyMetrics: store.weeklyMetrics.length,
       sleepSessions: store.sleepSessions.length,
+      userTimezones: 0,
+      userProfile: 0,
+      dailyStressBurden: 0,
+      heartRateMinute: 0,
+      hrZoneHistory: 0,
     };
     store.dailyMetrics.length = 0;
     store.weeklyMetrics.length = 0;
