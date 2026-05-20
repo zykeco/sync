@@ -43,7 +43,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && chmod +x dist/migrate-cli.js dist/startup-cli.js dist/upgrade-cli.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test",
+    "test": "node --import tsx --test 'test/**/*.test.ts'",
     "dev": "tsx --watch src/index.ts",
     "start": "node dist/index.js",
     "clean": "rm -rf dist .tsbuildinfo",

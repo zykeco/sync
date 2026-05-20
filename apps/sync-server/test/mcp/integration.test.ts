@@ -1,0 +1,426 @@
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+
+import {
+  dailyMetrics,
+  dailyStressBurden,
+  heartRateMinute,
+  hrZoneHistory,
+  sleepSessions,
+  userProfile,
+  userTimezones,
+  weeklyMetrics,
+} from '../../src/db/schema.js';
+import { callMcp, obtainToken, startTestApp, type TestContext } from '../helpers.js';
+
+const TZ_BERLIN_WINTER = 60;
+const TZ_BERLIN_SUMMER = 120;
+
+async function seed(ctx: TestContext): Promise<void> {
+  await ctx.db.insert(userTimezones).values([
+    {
+      id: 1,
+      timezone: 'Europe/Berlin',
+      type: 'initial',
+      utcOffsetMinutes: TZ_BERLIN_WINTER,
+      effectiveFrom: Date.UTC(2024, 0, 1),
+    },
+    {
+      id: 2,
+      timezone: 'Europe/Berlin',
+      type: 'dst_change',
+      utcOffsetMinutes: TZ_BERLIN_SUMMER,
+      effectiveFrom: Date.UTC(2024, 2, 31, 1, 0, 0),
+    },
+  ]);
+
+  await ctx.db.insert(userProfile).values({
+    id: 1,
+    name: 'Test User',
+    birthDate: '1990-01-01',
+    height: 1.8,
+    weight: 75,
+    biologicalGender: 'male',
+    maxHeartRate: 190,
+    maxHeartRateManually: null,
+    restingHeartRate: 55,
+    vo2Max: 45,
+    heartRateZonesManually: 0,
+    hrZone1: 95,
+    hrZone2: 115,
+    hrZone3: 135,
+    hrZone4: 160,
+    hrZone5: 180,
+    trainingBackground: 'regular',
+    typicalDay: 'mostlySitting',
+    sleepGoalMinutes: 480,
+    dataRetentionLevel: 'long',
+    createdAt: Date.UTC(2024, 0, 1),
+    updatedAt: Date.UTC(2024, 0, 1),
+  });
+
+  await ctx.db.insert(dailyMetrics).values([
+    {
+      id: 100,
+      isoDate: '2024-05-19',
+      metricKey: 'sleep_optimum_s',
+      value: 28800,
+      createdAt: 0,
+      updatedAt: 0,
+    },
+    {
+      id: 101,
+      isoDate: '2024-05-19',
+      metricKey: 'steps',
+      value: 12345,
+      createdAt: 0,
+      updatedAt: 0,
+    },
+    {
+      id: 102,
+      isoDate: '2024-05-19',
+      metricKey: 'resting_bpm',
+      value: 56,
+      createdAt: 0,
+      updatedAt: 0,
+    },
+  ]);
+
+  await ctx.db.insert(weeklyMetrics).values({
+    id: 200,
+    weekStartIsoDate: '2024-05-13',
+    metricKey: 'avg_rhr_bpm',
+    value: 58,
+    createdAt: 0,
+    updatedAt: 0,
+  });
+
+  await ctx.db.insert(dailyStressBurden).values({
+    id: 300,
+    isoDate: '2024-05-19',
+    timezone: 'Europe/Berlin',
+    intervalsRelaxed: 100,
+    intervalsBalanced: 100,
+    intervalsElevated: 30,
+    intervalsHigh: 10,
+    intervalsScored: 240,
+    meanScore: 45,
+    peakScore: 80,
+    peakScoreUtc: Date.UTC(2024, 4, 19, 10, 1, 2), // → +02:00 → 12:01:02
+    stressBurden: 12.5,
+    updatedAt: 0,
+  });
+
+  await ctx.db.insert(heartRateMinute).values([
+    {
+      id: 400,
+      minuteStartUtc: Date.UTC(2024, 4, 19, 10, 0, 0),
+      bpmMean: 70,
+      bpmMin: 65,
+      bpmMax: 75,
+      sampleCount: 60,
+      deviceId: 1,
+      updatedAt: 1,
+    },
+    {
+      id: 401,
+      minuteStartUtc: Date.UTC(2024, 4, 19, 10, 1, 0),
+      bpmMean: 72,
+      bpmMin: 66,
+      bpmMax: 80,
+      sampleCount: 60,
+      deviceId: 1,
+      updatedAt: 2,
+    },
+    {
+      id: 402,
+      minuteStartUtc: Date.UTC(2024, 4, 19, 10, 2, 0),
+      bpmMean: 71,
+      bpmMin: 65,
+      bpmMax: 76,
+      sampleCount: 60,
+      deviceId: 1,
+      updatedAt: 3,
+    },
+  ]);
+
+  await ctx.db.insert(hrZoneHistory).values({
+    id: 500,
+    effectiveFromIsoDate: '2024-01-01',
+    zone1: 95,
+    zone2: 115,
+    zone3: 135,
+    zone4: 160,
+    zone5: 180,
+    createdAt: 0,
+  });
+
+  // Sleep session: sleepOnset 2024-05-19 21:00 UTC (= 23:00+02:00),
+  // wakeTime 2024-05-20 05:00 UTC (= 07:00+02:00).
+  const sleepOnsetUtc = Math.floor(Date.UTC(2024, 4, 19, 21, 0, 0) / 1000);
+  const wakeTimeUtc = Math.floor(Date.UTC(2024, 4, 20, 5, 0, 0) / 1000);
+  await ctx.db.insert(sleepSessions).values({
+    id: 600,
+    isoDate: '2024-05-19',
+    updatedAt: 0,
+    payloadVersion: 1,
+    payload: {
+      type: 'night',
+      sleepOnsetS: sleepOnsetUtc,
+      wakeTimeS: wakeTimeUtc,
+      totalInBedS: 28800,
+      totalSleepS: 27000,
+      wasoS: 1800, // 30 min → 00:30:00
+      sleepEfficiency: 0.94,
+      restorativeSleepS: 9000, // 02:30:00
+      sleepDeficitS: -3600, // -01:00:00
+      cycles: [
+        { startS: sleepOnsetUtc, endS: sleepOnsetUtc + 3600, stage: 'light' },
+        { startS: sleepOnsetUtc + 3600, endS: sleepOnsetUtc + 7200, stage: 'deep' },
+      ],
+      isManual: 0,
+      createdAt: 0,
+    },
+  });
+}
+
+interface ToolCallResult {
+  structuredContent: unknown;
+  isError: boolean;
+}
+function toolResult(body: Record<string, unknown>): ToolCallResult {
+  const result = body.result as ToolCallResult;
+  assert.ok(result, 'expected jsonrpc result');
+  return result;
+}
+
+describe('MCP HTTP integration', () => {
+  let ctx: TestContext;
+  let token: string;
+
+  before(async () => {
+    ctx = await startTestApp();
+    await seed(ctx);
+    const issued = await obtainToken(ctx.url, ctx.env.mcp!.clientId, ctx.env.readSecret);
+    assert.equal(issued.status, 200);
+    token = issued.body.access_token as string;
+  });
+
+  after(async () => {
+    await ctx.close();
+  });
+
+  it('issues token via OAuth client_credentials', () => {
+    assert.match(token, /^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/);
+  });
+
+  it('rejects token request with wrong secret', async () => {
+    const r = await obtainToken(ctx.url, ctx.env.mcp!.clientId, 'wrong-secret');
+    assert.equal(r.status, 401);
+    assert.equal(r.body.error, 'invalid_client');
+  });
+
+  it('supports HTTP Basic auth for OAuth', async () => {
+    const basic = Buffer.from(`${ctx.env.mcp!.clientId}:${ctx.env.readSecret}`).toString('base64');
+    const res = await fetch(`${ctx.url}/mcp/oauth/token`, {
+      method: 'POST',
+      headers: new Headers([
+        ['content-type', 'application/x-www-form-urlencoded'],
+        ['authorization', `Basic ${basic}`],
+      ]),
+      body: 'grant_type=client_credentials',
+    });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as Record<string, unknown>;
+    assert.ok(body.access_token);
+  });
+
+  it('serves OAuth metadata discovery doc', async () => {
+    const res = await fetch(`${ctx.url}/mcp/oauth/.well-known/oauth-authorization-server`);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as Record<string, unknown>;
+    assert.equal(body.token_endpoint, `${ctx.url}/mcp/oauth/token`);
+    assert.deepEqual(body.grant_types_supported, ['client_credentials']);
+  });
+
+  it('rejects MCP requests without a bearer token', async () => {
+    const res = await fetch(`${ctx.url}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+    });
+    assert.equal(res.status, 401);
+  });
+
+  it('rejects MCP requests with a tampered bearer token', async () => {
+    const tampered = token.slice(0, -1) + (token.endsWith('a') ? 'b' : 'a');
+    const res = await fetch(`${ctx.url}/mcp`, {
+      method: 'POST',
+      headers: new Headers([
+        ['content-type', 'application/json'],
+        ['authorization', `Bearer ${tampered}`],
+      ]),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+    });
+    assert.equal(res.status, 401);
+  });
+
+  it('responds to initialize over HTTP', async () => {
+    const { status, body } = await callMcp(ctx.url, token, 'initialize');
+    assert.equal(status, 200);
+    assert.ok((body.result as Record<string, unknown>).protocolVersion);
+  });
+
+  it('tools/list returns all 8 tools', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/list');
+    const { tools } = body.result as { tools: { name: string }[] };
+    assert.deepEqual(tools.map((t) => t.name).sort(), [
+      'get_user_profile',
+      'list_daily_metrics',
+      'list_daily_stress_burden',
+      'list_heart_rate_minute',
+      'list_hr_zone_history',
+      'list_sleep_sessions',
+      'list_user_timezones',
+      'list_weekly_metrics',
+    ]);
+  });
+
+  it('list_user_timezones returns rows', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'list_user_timezones',
+      arguments: {},
+    });
+    const rows = (toolResult(body).structuredContent as { rows: unknown[] }).rows;
+    assert.equal(rows.length, 2);
+  });
+
+  it('get_user_profile returns singleton', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'get_user_profile',
+      arguments: {},
+    });
+    const profile = (toolResult(body).structuredContent as { profile: { name: string } | null })
+      .profile;
+    assert.equal(profile?.name, 'Test User');
+  });
+
+  it('list_daily_metrics annotates valueType', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'list_daily_metrics',
+      arguments: { isoDateFrom: '2024-05-19', isoDateTo: '2024-05-19' },
+    });
+    const rows = (
+      toolResult(body).structuredContent as {
+        rows: { metricKey: string; valueType: string }[];
+      }
+    ).rows;
+    const byKey = Object.fromEntries(rows.map((r) => [r.metricKey, r.valueType]));
+    assert.equal(byKey.sleep_optimum_s, 'seconds');
+    assert.equal(byKey.steps, 'count');
+    assert.equal(byKey.resting_bpm, 'bpm');
+  });
+
+  it('list_weekly_metrics annotates valueType', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'list_weekly_metrics',
+      arguments: {},
+    });
+    const rows = (toolResult(body).structuredContent as { rows: { valueType: string }[] }).rows;
+    assert.equal(rows[0]!.valueType, 'bpm');
+  });
+
+  it('list_daily_stress_burden adds peakScoreTz', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'list_daily_stress_burden',
+      arguments: {},
+    });
+    const rows = (toolResult(body).structuredContent as { rows: { peakScoreTz: string }[] }).rows;
+    assert.equal(rows[0]!.peakScoreTz, '2024-05-19T12:01:02+02:00');
+  });
+
+  it('list_heart_rate_minute decorates minuteStartTz + paginates by cursor', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'list_heart_rate_minute',
+      arguments: { limit: 2 },
+    });
+    const result = toolResult(body).structuredContent as {
+      rows: { minuteStartTz: string; minuteStartUtc: number }[];
+      nextCursor: number | null;
+    };
+    assert.equal(result.rows.length, 2);
+    assert.equal(result.rows[0]!.minuteStartTz, '2024-05-19T12:00:00+02:00');
+    assert.equal(result.nextCursor, result.rows[1]!.minuteStartUtc);
+
+    const next = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'list_heart_rate_minute',
+      arguments: { limit: 2, cursor: result.nextCursor },
+    });
+    const page2 = toolResult(next.body).structuredContent as {
+      rows: { id: number }[];
+      nextCursor: number | null;
+    };
+    assert.equal(page2.rows.length, 1);
+    assert.equal(page2.nextCursor, null);
+  });
+
+  it('list_sleep_sessions decorates timezone + duration fields', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'list_sleep_sessions',
+      arguments: {},
+    });
+    const rows = (
+      toolResult(body).structuredContent as {
+        rows: {
+          payload: {
+            sleepOnsetTz: string;
+            wakeTimeTz: string;
+            wasoR: string;
+            restorativeSleepR: string;
+            sleepDeficitR: string;
+            cycles: { startTz: string; endTz: string }[];
+          };
+        }[];
+      }
+    ).rows;
+    const p = rows[0]!.payload;
+    assert.equal(p.sleepOnsetTz, '2024-05-19T23:00:00+02:00');
+    assert.equal(p.wakeTimeTz, '2024-05-20T07:00:00+02:00');
+    assert.equal(p.wasoR, '00:30:00');
+    assert.equal(p.restorativeSleepR, '02:30:00');
+    assert.equal(p.sleepDeficitR, '-01:00:00');
+    assert.equal(p.cycles[0]!.startTz, '2024-05-19T23:00:00+02:00');
+    assert.equal(p.cycles[0]!.endTz, '2024-05-20T00:00:00+02:00');
+  });
+
+  it('list_hr_zone_history returns rows', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'list_hr_zone_history',
+      arguments: {},
+    });
+    const rows = (toolResult(body).structuredContent as { rows: unknown[] }).rows;
+    assert.equal(rows.length, 1);
+  });
+
+  it('invalid tool args return JSON-RPC invalid_params', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'list_daily_metrics',
+      arguments: { isoDateFrom: 'not-a-date' },
+    });
+    assert.ok((body.error as { code: number }).code === -32602);
+  });
+
+  it('MCP endpoint is disabled when MCP_ENABLED=false', async () => {
+    const offCtx = await startTestApp({ mcpEnabled: false });
+    try {
+      const res = await fetch(`${offCtx.url}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+      });
+      assert.equal(res.status, 404);
+    } finally {
+      await offCtx.close();
+    }
+  });
+});
