@@ -102,6 +102,76 @@ reply: { wiped: { dailyMetrics, weeklyMetrics, sleepSessions: number }, serverNo
 
 Deletes every row across the three sync namespaces (blobs untouched). The literal `confirm` string is enforced at the protocol layer.
 
+## MCP server
+
+The server ships an [MCP](https://modelcontextprotocol.io) endpoint at `POST /mcp` that exposes read-only tools over your synced data. Auth supports two OAuth 2.1 flows:
+
+- **`authorization_code` + PKCE** — for interactive clients like the Claude.ai web app and Claude Desktop "Custom Connectors". Dynamic Client Registration (RFC 7591) is supported.
+- **`client_credentials`** — for headless agents / CLIs that hold the `READ_SECRET` directly.
+
+### Required env vars
+
+| Var                     | Default | Purpose                                                                                            |
+| ----------------------- | ------- | -------------------------------------------------------------------------------------------------- |
+| `MCP_ENABLED`           | `true`  | Set `false` to disable the `/mcp` mount entirely.                                                  |
+| `MCP_CLIENT_ID`         | _req._  | Bootstrap client ID for the headless `client_credentials` grant. Public — pick anything memorable. |
+| `MCP_TOKEN_SECRET`      | _req._  | HMAC key for signing bearer tokens. ≥ 32 random bytes. Treat as a secret.                          |
+| `MCP_TOKEN_TTL_SECONDS` | `3600`  | Bearer token lifetime.                                                                             |
+
+### Endpoints
+
+| Method | Path                                      | Purpose                                                 |
+| ------ | ----------------------------------------- | ------------------------------------------------------- |
+| GET    | `/.well-known/oauth-authorization-server` | RFC 8414 metadata (root-level, what MCP clients probe). |
+| GET    | `/.well-known/oauth-protected-resource`   | RFC 9728 resource metadata pointing back to the AS.     |
+| POST   | `/mcp/register`                           | Dynamic Client Registration (RFC 7591).                 |
+| GET    | `/mcp/authorize`                          | Consent screen (PKCE flow).                             |
+| POST   | `/mcp/authorize`                          | Consent form submit — issues an authorization code.     |
+| POST   | `/mcp/oauth/token`                        | Token endpoint (both grants).                           |
+| POST   | `/mcp`                                    | MCP JSON-RPC. Requires `Authorization: Bearer <token>`. |
+
+### Connecting Claude.ai (web or desktop) as a custom connector
+
+1. **Deploy your server with `MCP_*` env vars set** and confirm it answers on a public HTTPS URL. From a browser, `https://YOUR_HOST/.well-known/oauth-authorization-server` should return JSON. If you self-host behind a proxy, make sure that path is forwarded to the sync server.
+2. **Open Claude.ai → Settings → Connectors → Add custom connector.**
+3. **Server URL:** enter `https://YOUR_HOST/mcp` (the `/mcp` path matters — that's the JSON-RPC endpoint, not the host root).
+4. **Click Connect.** Claude.ai will:
+   - Fetch the discovery doc at `/.well-known/oauth-authorization-server`.
+   - Self-register via `POST /mcp/register`.
+   - Open a new tab to `https://YOUR_HOST/mcp/authorize?...`.
+5. **On the consent screen:** verify the "Redirects to" line shows `https://claude.ai/api/mcp/auth_callback`. Paste your `READ_SECRET` into the form and click **Authorize**.
+6. **You're done.** Claude.ai redirects back, exchanges the code for a bearer token, and the connector goes online. The eight read tools (`list_daily_metrics`, `list_sleep_sessions`, `get_user_profile`, …) become available in the chat tool picker.
+
+Claude Desktop's "Add custom connector" flow is identical — same form, same URL.
+
+#### What if Claude.ai shows a 404 at `/authorize`?
+
+That means it's hitting the host root instead of the discovered path. Two causes:
+
+- The discovery doc isn't reachable. Curl `https://YOUR_HOST/.well-known/oauth-authorization-server` and confirm you get JSON, not your reverse proxy's 404 page. Add the path to your proxy rules.
+- You're on `@zykeco/sync-server < 0.7.0`. Upgrade — the auth-code flow ships from 0.7.0 onward.
+
+#### Token / client lifetime
+
+- Bearer tokens expire after `MCP_TOKEN_TTL_SECONDS` (default 1 h). Claude.ai re-runs the consent flow when expired.
+- DCR client registrations are **in-memory** — they don't survive a server restart. If you restart the server, remove the connector in Claude.ai and re-add it; takes ten seconds.
+
+### Connecting from headless agents (`client_credentials`)
+
+```bash
+# 1. Get a token using your READ_SECRET as the client secret.
+curl -X POST https://YOUR_HOST/mcp/oauth/token \
+  -d grant_type=client_credentials \
+  -d client_id=$MCP_CLIENT_ID \
+  -d client_secret=$READ_SECRET
+
+# 2. Use the access_token to call MCP.
+curl -X POST https://YOUR_HOST/mcp \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "content-type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
 ## Data model
 
 - **`daily_metrics`**, **`weekly_metrics`** — `{ id (PK), isoDate / weekStartIsoDate, metricKey, value, createdAt, updatedAt }`. Composite unique on `(date, metricKey)`.
