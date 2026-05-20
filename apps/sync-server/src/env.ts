@@ -5,6 +5,13 @@ export interface Env {
   databaseUrl: string;
   readSecret: string;
   writeSecret: string;
+  mcp: McpEnv | null;
+}
+
+export interface McpEnv {
+  clientId: string;
+  tokenSecret: string;
+  tokenTtlSeconds: number;
 }
 
 export function loadEnv(): Env {
@@ -12,7 +19,17 @@ export function loadEnv(): Env {
   const databaseUrl = process.env.DATABASE_URL ?? 'file:./data/sync.db';
   const readSecret = required('READ_SECRET');
   const writeSecret = required('WRITE_SECRET');
-  return { port, databaseUrl, readSecret, writeSecret };
+
+  const mcpEnabled = (process.env.MCP_ENABLED ?? 'true').toLowerCase() !== 'false';
+  const mcp = mcpEnabled
+    ? {
+        clientId: required('MCP_CLIENT_ID'),
+        tokenSecret: required('MCP_TOKEN_SECRET'),
+        tokenTtlSeconds: Number(process.env.MCP_TOKEN_TTL_SECONDS ?? 3600),
+      }
+    : null;
+
+  return { port, databaseUrl, readSecret, writeSecret, mcp };
 }
 
 function required(name: string): string {
