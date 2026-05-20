@@ -23,7 +23,9 @@
     }
   },
   "bin": {
-    "zyke-sync-migrate": "./dist/migrate-cli.js"
+    "zyke-sync-migrate": "./dist/migrate-cli.js",
+    "zyke-sync-startup": "./dist/startup-cli.js",
+    "zyke-sync-upgrade": "./dist/upgrade-cli.js"
   },
   "files": [
     "dist",
@@ -39,7 +41,7 @@
     "npm": ">=11"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && chmod +x dist/migrate-cli.js",
+    "build": "tsc -p tsconfig.json && chmod +x dist/migrate-cli.js dist/startup-cli.js dist/upgrade-cli.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test",
     "dev": "tsx --watch src/index.ts",
