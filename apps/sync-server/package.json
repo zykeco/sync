@@ -1,23 +1,59 @@
 {
   "name": "@zykeco/sync-server",
-  "version": "0.0.1",
-  "private": true,
+  "version": "0.3.0",
+  "description": "Self-hosted Zyke sync server (Hono + Drizzle + libsql). Imports to auto-start; ships a migrate CLI.",
+  "license": "AGPL-3.0-or-later",
+  "author": "P2LS9K GmbH <office@p2ls9k.com>",
+  "homepage": "https://github.com/zykeco/sync#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zykeco/sync.git",
+    "directory": "apps/sync-server"
+  },
+  "bugs": {
+    "url": "https://github.com/zykeco/sync/issues"
+  },
   "type": "module",
   "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "zyke-sync-migrate": "./dist/migrate-cli.js"
+  },
+  "files": [
+    "dist",
+    "drizzle",
+    "LICENSE",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=24",
+    "npm": ">=11"
+  },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && chmod +x dist/migrate-cli.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test",
     "dev": "tsx --watch src/index.ts",
     "start": "node dist/index.js",
+    "clean": "rm -rf dist .tsbuildinfo",
+    "publish:dry": "npm pack --dry-run",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate"
   },
   "dependencies": {
     "@hono/node-server": "^2.0.2",
     "@libsql/client": "^0.17.3",
-    "@zykeco/server-core": "*",
-    "@zykeco/sync-protocol": "*",
+    "@zykeco/server-core": "^0.3.0",
+    "@zykeco/sync-protocol": "^0.3.0",
     "dotenv": "^17.4.2",
     "drizzle-orm": "^0.45.2",
     "hono": "^4.6.0"

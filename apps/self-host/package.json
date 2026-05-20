@@ -1,0 +1,19 @@
+{
+  "name": "@zykeco/sync-self-host",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Self-host deployment wrapper for @zykeco/sync-server. Copy onto a server, run startup, then start.",
+  "type": "module",
+  "engines": {
+    "node": ">=24",
+    "npm": ">=11"
+  },
+  "scripts": {
+    "startup": "node scripts/startup.mjs",
+    "start": "node index.js",
+    "upgrade": "node scripts/upgrade.mjs"
+  },
+  "dependencies": {
+    "@zykeco/sync-server": "^0.3.0"
+  }
+}
