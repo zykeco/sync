@@ -273,6 +273,68 @@ describe('MCP HTTP integration', () => {
     assert.match(wwwAuth, /resource_metadata="[^"]+"/);
   });
 
+  it('GET /mcp without auth returns 401 (not 404)', async () => {
+    const res = await fetch(`${ctx.url}/mcp`, { method: 'GET' });
+    assert.equal(res.status, 401);
+    assert.match(res.headers.get('www-authenticate') ?? '', /^Bearer /);
+  });
+
+  it('GET /mcp with valid auth returns 405 Method Not Allowed', async () => {
+    const res = await fetch(`${ctx.url}/mcp`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(res.status, 405);
+    assert.match(res.headers.get('allow') ?? '', /POST/);
+  });
+
+  it('OPTIONS /mcp returns CORS preflight headers', async () => {
+    const preflightHeaders = new Headers();
+    preflightHeaders.set('origin', 'https://claude.ai');
+    preflightHeaders.set('access-control-request-method', 'POST');
+    preflightHeaders.set('access-control-request-headers', 'authorization, content-type');
+    const res = await fetch(`${ctx.url}/mcp`, {
+      method: 'OPTIONS',
+      headers: preflightHeaders,
+    });
+    assert.equal(res.status, 204);
+    assert.equal(res.headers.get('access-control-allow-origin'), 'https://claude.ai');
+    assert.match(res.headers.get('access-control-allow-methods') ?? '', /POST/);
+    assert.match(res.headers.get('access-control-allow-headers') ?? '', /authorization/i);
+  });
+
+  it('OPTIONS on root .well-known returns CORS preflight', async () => {
+    const res = await fetch(`${ctx.url}/.well-known/oauth-authorization-server`, {
+      method: 'OPTIONS',
+      headers: { origin: 'https://claude.ai' },
+    });
+    assert.equal(res.status, 204);
+    assert.equal(res.headers.get('access-control-allow-origin'), 'https://claude.ai');
+  });
+
+  it('DELETE /mcp returns 204', async () => {
+    const res = await fetch(`${ctx.url}/mcp`, { method: 'DELETE' });
+    assert.equal(res.status, 204);
+  });
+
+  it('discovery + token responses include CORS allow-origin', async () => {
+    const discRes = await fetch(`${ctx.url}/.well-known/oauth-protected-resource`, {
+      headers: { origin: 'https://claude.ai' },
+    });
+    assert.equal(discRes.headers.get('access-control-allow-origin'), 'https://claude.ai');
+
+    const regHeaders = new Headers();
+    regHeaders.set('content-type', 'application/json');
+    regHeaders.set('origin', 'https://claude.ai');
+    const regRes = await fetch(`${ctx.url}/mcp/register`, {
+      method: 'POST',
+      headers: regHeaders,
+      body: JSON.stringify({ redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] }),
+    });
+    assert.equal(regRes.status, 201);
+    assert.equal(regRes.headers.get('access-control-allow-origin'), 'https://claude.ai');
+  });
+
   it('rejects MCP requests without a bearer token', async () => {
     const res = await fetch(`${ctx.url}/mcp`, {
       method: 'POST',
