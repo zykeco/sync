@@ -3,7 +3,16 @@ import { WIPE_CONFIRM_TOKEN, WipeAck } from '@zykeco/sync-protocol';
 import { fetchJson, type FetchAdapter } from './http.js';
 
 export interface WipeResult {
-  wiped: { dailyMetrics: number; weeklyMetrics: number; sleepSessions: number };
+  wiped: {
+    dailyMetrics: number;
+    weeklyMetrics: number;
+    sleepSessions: number;
+    userTimezones: number;
+    userProfile: number;
+    dailyStressBurden: number;
+    heartRateMinute: number;
+    hrZoneHistory: number;
+  };
   serverNowMs: number;
 }
 

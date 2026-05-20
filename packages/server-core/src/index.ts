@@ -3,3 +3,8 @@ export * from './blobs.js';
 export * from './daily-metrics.js';
 export * from './weekly-metrics.js';
 export * from './sleep-sessions.js';
+export * from './user-timezones.js';
+export * from './user-profile.js';
+export * from './daily-stress-burden.js';
+export * from './heart-rate-minute.js';
+export * from './hr-zone-history.js';

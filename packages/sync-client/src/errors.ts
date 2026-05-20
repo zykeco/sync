@@ -14,7 +14,15 @@ export interface SyncClientErrorOptions {
   cause?: unknown;
 }
 
-export type SyncNamespace = 'dailyMetrics' | 'weeklyMetrics' | 'sleepSessions';
+export type SyncNamespace =
+  | 'dailyMetrics'
+  | 'weeklyMetrics'
+  | 'sleepSessions'
+  | 'userTimezones'
+  | 'userProfile'
+  | 'dailyStressBurden'
+  | 'heartRateMinute'
+  | 'hrZoneHistory';
 
 export class SyncClientError extends Error {
   readonly code: SyncClientErrorCode;

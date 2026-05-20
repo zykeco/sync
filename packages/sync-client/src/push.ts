@@ -1,10 +1,20 @@
 import {
   DailyMetricsBatchAck,
+  DailyStressBurdensBatchAck,
   DeletionsBatchAck,
+  HeartRateMinutesBatchAck,
+  HrZoneHistoriesBatchAck,
   SleepSessionsBatchAck,
+  UserProfilesBatchAck,
+  UserTimezonesBatchAck,
   WeeklyMetricsBatchAck,
   type DailyMetricWrite,
+  type DailyStressBurdenWrite,
+  type HeartRateMinuteWrite,
+  type HrZoneHistoryWrite,
   type SleepSessionWrite,
+  type UserProfileWrite,
+  type UserTimezoneWrite,
   type WeeklyMetricWrite,
 } from '@zykeco/sync-protocol';
 import type { TSchema } from '@sinclair/typebox';
@@ -16,17 +26,27 @@ export interface SyncData {
   dailyMetrics?: DailyMetricWrite[];
   weeklyMetrics?: WeeklyMetricWrite[];
   sleepSessions?: SleepSessionWrite[];
+  userTimezones?: UserTimezoneWrite[];
+  userProfile?: UserProfileWrite[];
+  dailyStressBurden?: DailyStressBurdenWrite[];
+  heartRateMinute?: HeartRateMinuteWrite[];
+  hrZoneHistory?: HrZoneHistoryWrite[];
 }
 
 export interface SyncDeletions {
   dailyMetrics?: number[];
   weeklyMetrics?: number[];
   sleepSessions?: number[];
+  userTimezones?: number[];
+  userProfile?: number[];
+  dailyStressBurden?: number[];
+  heartRateMinute?: number[];
+  hrZoneHistory?: number[];
 }
 
 export interface PushResult {
-  stored: { dailyMetrics: number[]; weeklyMetrics: number[]; sleepSessions: number[] };
-  deleted: { dailyMetrics: number[]; weeklyMetrics: number[]; sleepSessions: number[] };
+  stored: Record<SyncNamespace, number[]>;
+  deleted: Record<SyncNamespace, number[]>;
   serverNowMs: number;
 }
 
@@ -62,7 +82,61 @@ const NAMESPACES: Record<SyncNamespace, NamespaceSpec> = {
     deletePath: '/v1/sync/sleep-sessions/delete',
     batchSchema: SleepSessionsBatchAck,
   },
+  userTimezones: {
+    namespace: 'userTimezones',
+    batchPath: '/v1/sync/user-timezones/batch',
+    deletePath: '/v1/sync/user-timezones/delete',
+    batchSchema: UserTimezonesBatchAck,
+  },
+  userProfile: {
+    namespace: 'userProfile',
+    batchPath: '/v1/sync/user-profile/batch',
+    deletePath: '/v1/sync/user-profile/delete',
+    batchSchema: UserProfilesBatchAck,
+  },
+  dailyStressBurden: {
+    namespace: 'dailyStressBurden',
+    batchPath: '/v1/sync/daily-stress-burden/batch',
+    deletePath: '/v1/sync/daily-stress-burden/delete',
+    batchSchema: DailyStressBurdensBatchAck,
+  },
+  heartRateMinute: {
+    namespace: 'heartRateMinute',
+    batchPath: '/v1/sync/heart-rate-minute/batch',
+    deletePath: '/v1/sync/heart-rate-minute/delete',
+    batchSchema: HeartRateMinutesBatchAck,
+  },
+  hrZoneHistory: {
+    namespace: 'hrZoneHistory',
+    batchPath: '/v1/sync/hr-zone-history/batch',
+    deletePath: '/v1/sync/hr-zone-history/delete',
+    batchSchema: HrZoneHistoriesBatchAck,
+  },
 };
+
+const ALL_NAMESPACES: readonly SyncNamespace[] = [
+  'dailyMetrics',
+  'weeklyMetrics',
+  'sleepSessions',
+  'userTimezones',
+  'userProfile',
+  'dailyStressBurden',
+  'heartRateMinute',
+  'hrZoneHistory',
+];
+
+function emptyIdMap(): Record<SyncNamespace, number[]> {
+  return {
+    dailyMetrics: [],
+    weeklyMetrics: [],
+    sleepSessions: [],
+    userTimezones: [],
+    userProfile: [],
+    dailyStressBurden: [],
+    heartRateMinute: [],
+    hrZoneHistory: [],
+  };
+}
 
 interface BatchAckShape {
   stored: number[];
@@ -153,14 +227,14 @@ export async function pushAll(
   onProgress?: (event: PushProgress) => void,
 ): Promise<PushResult> {
   const result: PushResult = {
-    stored: { dailyMetrics: [], weeklyMetrics: [], sleepSessions: [] },
-    deleted: { dailyMetrics: [], weeklyMetrics: [], sleepSessions: [] },
+    stored: emptyIdMap(),
+    deleted: emptyIdMap(),
     serverNowMs: 0,
   };
 
   // Phase 1: deletions (run first, in parallel across namespaces).
   const deleteTasks: Promise<{ namespace: SyncNamespace; ack: DeleteAckShape }>[] = [];
-  for (const ns of ['dailyMetrics', 'weeklyMetrics', 'sleepSessions'] as const) {
+  for (const ns of ALL_NAMESPACES) {
     const ids = deletions[ns];
     if (ids && ids.length > 0) {
       deleteTasks.push(
@@ -182,41 +256,11 @@ export async function pushAll(
 
   // Phase 2: upserts (in parallel across namespaces).
   const pushTasks: Promise<{ namespace: SyncNamespace; ack: BatchAckShape }>[] = [];
-  if (data.dailyMetrics && data.dailyMetrics.length > 0) {
-    pushTasks.push(
-      pushOne(
-        fetchAdapter,
-        baseUrl,
-        credential,
-        NAMESPACES.dailyMetrics,
-        data.dailyMetrics,
-        onProgress,
-      ),
-    );
-  }
-  if (data.weeklyMetrics && data.weeklyMetrics.length > 0) {
-    pushTasks.push(
-      pushOne(
-        fetchAdapter,
-        baseUrl,
-        credential,
-        NAMESPACES.weeklyMetrics,
-        data.weeklyMetrics,
-        onProgress,
-      ),
-    );
-  }
-  if (data.sleepSessions && data.sleepSessions.length > 0) {
-    pushTasks.push(
-      pushOne(
-        fetchAdapter,
-        baseUrl,
-        credential,
-        NAMESPACES.sleepSessions,
-        data.sleepSessions,
-        onProgress,
-      ),
-    );
+  for (const ns of ALL_NAMESPACES) {
+    const rows = data[ns];
+    if (rows && rows.length > 0) {
+      pushTasks.push(pushOne(fetchAdapter, baseUrl, credential, NAMESPACES[ns], rows, onProgress));
+    }
   }
 
   if (pushTasks.length > 0) {

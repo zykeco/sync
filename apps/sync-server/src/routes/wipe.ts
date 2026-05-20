@@ -1,7 +1,12 @@
 import type {
   AuthConfig,
   DailyMetricsStore,
+  DailyStressBurdenStore,
+  HeartRateMinuteStore,
+  HrZoneHistoryStore,
   SleepSessionsStore,
+  UserProfileStore,
+  UserTimezonesStore,
   WeeklyMetricsStore,
 } from '@zykeco/server-core';
 import { WipeRequest } from '@zykeco/sync-protocol';
@@ -15,6 +20,11 @@ export function wipeRoutes(
     dailyMetrics: DailyMetricsStore;
     weeklyMetrics: WeeklyMetricsStore;
     sleepSessions: SleepSessionsStore;
+    userTimezones: UserTimezonesStore;
+    userProfile: UserProfileStore;
+    dailyStressBurden: DailyStressBurdenStore;
+    heartRateMinute: HeartRateMinuteStore;
+    hrZoneHistory: HrZoneHistoryStore;
   },
   auth: AuthConfig,
 ): Hono {
@@ -24,14 +34,37 @@ export function wipeRoutes(
     const body = await parseJsonBody(c, WipeRequest);
     if (body instanceof Response) return body;
 
-    const [dailyMetrics, weeklyMetrics, sleepSessions] = await Promise.all([
+    const [
+      dailyMetrics,
+      weeklyMetrics,
+      sleepSessions,
+      userTimezones,
+      userProfile,
+      dailyStressBurden,
+      heartRateMinute,
+      hrZoneHistory,
+    ] = await Promise.all([
       stores.dailyMetrics.wipeAll(),
       stores.weeklyMetrics.wipeAll(),
       stores.sleepSessions.wipeAll(),
+      stores.userTimezones.wipeAll(),
+      stores.userProfile.wipeAll(),
+      stores.dailyStressBurden.wipeAll(),
+      stores.heartRateMinute.wipeAll(),
+      stores.hrZoneHistory.wipeAll(),
     ]);
 
     return c.json({
-      wiped: { dailyMetrics, weeklyMetrics, sleepSessions },
+      wiped: {
+        dailyMetrics,
+        weeklyMetrics,
+        sleepSessions,
+        userTimezones,
+        userProfile,
+        dailyStressBurden,
+        heartRateMinute,
+        hrZoneHistory,
+      },
       serverNowMs: Date.now(),
     });
   });
