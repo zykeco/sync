@@ -1,5 +1,12 @@
 # @zykeco/sync-self-host
 
+## 0.0.2
+
+### Patch Changes
+
+- Updated dependencies [[`9cc1917`](https://github.com/zykeco/sync/commit/9cc19171501819de4a2be582ccf2137987c8fe68)]:
+  - @zykeco/sync-server@0.5.0
+
 ## 0.0.1
 
 ### Patch Changes
