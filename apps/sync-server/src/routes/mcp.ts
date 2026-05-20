@@ -63,14 +63,23 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
 
   const app = new Hono();
 
+  // Permissive CORS preflight on every endpoint in the sub-app — browser MCP
+  // clients send OPTIONS before POST.
+  app.options('*', (c) => {
+    addCorsHeaders(c);
+    return c.body(null, 204);
+  });
+
   // Kept under `/mcp/oauth/...` for backward compat with older clients.
-  app.get('/oauth/.well-known/oauth-authorization-server', (c) =>
-    c.json(authMetadata(issuerFrom(c.req.url))),
-  );
+  app.get('/oauth/.well-known/oauth-authorization-server', (c) => {
+    addCorsHeaders(c);
+    return c.json(authMetadata(issuerFrom(c.req.url)));
+  });
 
   // --- Dynamic Client Registration (RFC 7591) ------------------------------
 
   app.post('/register', async (c) => {
+    addCorsHeaders(c);
     let body: Record<string, unknown>;
     try {
       body = (await c.req.json()) as Record<string, unknown>;
@@ -204,6 +213,7 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
   // --- Token endpoint (both grants) ----------------------------------------
 
   app.post('/oauth/token', async (c) => {
+    addCorsHeaders(c);
     let params: URLSearchParams;
     const ct = c.req.header('content-type') ?? '';
     try {
@@ -290,24 +300,59 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
   });
 
   // --- MCP endpoint (JSON-RPC over POST). Requires Bearer token. -----------
+  //
+  // We also answer GET / DELETE / OPTIONS so that MCP clients probing the
+  // Streamable HTTP transport (claude.ai, Claude Desktop) get a proper
+  // 401 / 405 / 204 response instead of a generic 404. A 404 on the resource
+  // URL is interpreted as "server unreachable" by claude.ai.
+
+  function buildWwwAuthenticate(reqUrl: string, reason?: string): string {
+    const issuer = issuerFrom(reqUrl);
+    const errPart = reason ? ', error="invalid_token"' : '';
+    return `Bearer realm="MCP"${errPart}, resource_metadata="${issuer}/.well-known/oauth-protected-resource"`;
+  }
+
+  app.options('/', (c) => {
+    addCorsHeaders(c);
+    return c.body(null, 204);
+  });
+
+  app.get('/', (c) => {
+    addCorsHeaders(c);
+    const auth = c.req.header('authorization') ?? '';
+    if (!auth.toLowerCase().startsWith('bearer ')) {
+      c.header('WWW-Authenticate', buildWwwAuthenticate(c.req.url));
+      return c.json({ error: 'unauthorized' }, 401);
+    }
+    const v = verifyToken(auth.slice(7).trim(), mcp);
+    if (!v.ok) {
+      c.header('WWW-Authenticate', buildWwwAuthenticate(c.req.url, v.reason));
+      return c.json({ error: 'unauthorized', reason: v.reason }, 401);
+    }
+    // Authenticated but we don't expose a server-to-client SSE stream — the
+    // MCP spec allows the server to refuse GET with 405.
+    c.header('Allow', 'POST, OPTIONS');
+    return c.body(null, 405);
+  });
+
+  app.delete('/', (c) => {
+    // No session state to terminate. Acknowledge so clients that send DELETE
+    // on disconnect don't surface an error.
+    addCorsHeaders(c);
+    return c.body(null, 204);
+  });
 
   app.post('/', async (c) => {
+    addCorsHeaders(c);
     const auth = c.req.header('authorization') ?? '';
-    const issuer = issuerFrom(c.req.url);
     if (!auth.toLowerCase().startsWith('bearer ')) {
-      c.header(
-        'WWW-Authenticate',
-        `Bearer realm="MCP", resource_metadata="${issuer}/.well-known/oauth-protected-resource"`,
-      );
+      c.header('WWW-Authenticate', buildWwwAuthenticate(c.req.url));
       return c.json({ error: 'unauthorized' }, 401);
     }
     const token = auth.slice(7).trim();
     const v = verifyToken(token, mcp);
     if (!v.ok) {
-      c.header(
-        'WWW-Authenticate',
-        `Bearer realm="MCP", error="invalid_token", resource_metadata="${issuer}/.well-known/oauth-protected-resource"`,
-      );
+      c.header('WWW-Authenticate', buildWwwAuthenticate(c.req.url, v.reason));
       return c.json({ error: 'unauthorized', reason: v.reason }, 401);
     }
 
@@ -327,19 +372,53 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
   // --- Root-level discovery aliases ----------------------------------------
 
   const discovery = new Hono();
-  discovery.get('/.well-known/oauth-authorization-server', (c) =>
-    c.json(authMetadata(issuerFrom(c.req.url))),
-  );
-  discovery.get('/.well-known/oauth-protected-resource', (c) =>
-    c.json(resourceMetadata(issuerFrom(c.req.url))),
-  );
+
+  discovery.options('*', (c) => {
+    addCorsHeaders(c);
+    return c.body(null, 204);
+  });
+
+  discovery.get('/.well-known/oauth-authorization-server', (c) => {
+    addCorsHeaders(c);
+    return c.json(authMetadata(issuerFrom(c.req.url)));
+  });
+  discovery.get('/.well-known/oauth-protected-resource', (c) => {
+    addCorsHeaders(c);
+    return c.json(resourceMetadata(issuerFrom(c.req.url)));
+  });
   // Per draft RFC 9728: the resource server may publish PRM at a path
   // matching the resource URL, e.g. /.well-known/oauth-protected-resource/mcp.
-  discovery.get('/.well-known/oauth-protected-resource/mcp', (c) =>
-    c.json(resourceMetadata(issuerFrom(c.req.url))),
-  );
+  discovery.get('/.well-known/oauth-protected-resource/mcp', (c) => {
+    addCorsHeaders(c);
+    return c.json(resourceMetadata(issuerFrom(c.req.url)));
+  });
 
   return { mcp: app, discovery };
+}
+
+/**
+ * Permissive CORS for MCP + OAuth endpoints. claude.ai and other browser-side
+ * MCP clients require these headers to read responses.
+ */
+interface CorsCtx {
+  header(name: string, value: string): void;
+  req: { header(name: string): string | undefined };
+}
+
+function addCorsHeaders(c: CorsCtx): void {
+  const origin = c.req.header('origin') ?? '*';
+  c.header('Access-Control-Allow-Origin', origin);
+  c.header('Access-Control-Allow-Credentials', 'true');
+  c.header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  c.header(
+    'Access-Control-Allow-Headers',
+    'authorization, content-type, mcp-session-id, mcp-protocol-version',
+  );
+  c.header(
+    'Access-Control-Expose-Headers',
+    'www-authenticate, mcp-session-id, mcp-protocol-version',
+  );
+  c.header('Access-Control-Max-Age', '86400');
 }
 
 // --- helpers ---------------------------------------------------------------
