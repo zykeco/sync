@@ -235,12 +235,42 @@ describe('MCP HTTP integration', () => {
     assert.ok(body.access_token);
   });
 
-  it('serves OAuth metadata discovery doc', async () => {
+  it('serves OAuth metadata discovery doc (legacy /mcp path)', async () => {
     const res = await fetch(`${ctx.url}/mcp/oauth/.well-known/oauth-authorization-server`);
     assert.equal(res.status, 200);
     const body = (await res.json()) as Record<string, unknown>;
     assert.equal(body.token_endpoint, `${ctx.url}/mcp/oauth/token`);
-    assert.deepEqual(body.grant_types_supported, ['client_credentials']);
+    assert.deepEqual(body.grant_types_supported, ['authorization_code', 'client_credentials']);
+  });
+
+  it('serves OAuth metadata at root .well-known', async () => {
+    const res = await fetch(`${ctx.url}/.well-known/oauth-authorization-server`);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as Record<string, unknown>;
+    assert.equal(body.authorization_endpoint, `${ctx.url}/mcp/authorize`);
+    assert.equal(body.token_endpoint, `${ctx.url}/mcp/oauth/token`);
+    assert.equal(body.registration_endpoint, `${ctx.url}/mcp/register`);
+    assert.deepEqual(body.code_challenge_methods_supported, ['S256']);
+  });
+
+  it('serves protected-resource metadata at root .well-known', async () => {
+    const res = await fetch(`${ctx.url}/.well-known/oauth-protected-resource`);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as Record<string, unknown>;
+    assert.equal(body.resource, `${ctx.url}/mcp`);
+    assert.deepEqual(body.authorization_servers, [ctx.url]);
+  });
+
+  it('returns WWW-Authenticate with resource_metadata on 401', async () => {
+    const res = await fetch(`${ctx.url}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+    });
+    assert.equal(res.status, 401);
+    const wwwAuth = res.headers.get('www-authenticate') ?? '';
+    assert.match(wwwAuth, /^Bearer /);
+    assert.match(wwwAuth, /resource_metadata="[^"]+"/);
   });
 
   it('rejects MCP requests without a bearer token', async () => {

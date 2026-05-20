@@ -64,7 +64,9 @@ export function buildApp(db: Db, env: Env): Hono {
   );
 
   if (env.mcp) {
-    app.route('/mcp', mcpRoutes({ db, env, mcp: env.mcp }));
+    const { mcp, discovery } = mcpRoutes({ db, env, mcp: env.mcp });
+    app.route('/mcp', mcp);
+    app.route('/', discovery);
   }
 
   return app;

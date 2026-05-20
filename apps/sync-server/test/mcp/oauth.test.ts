@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { createAuthStore } from '../../src/mcp/auth-store.js';
 import type { McpEnv } from '../../src/env.js';
-import { grantClientCredentials, issueToken, verifyToken } from '../../src/mcp/oauth.js';
+import {
+  grantAuthorizationCode,
+  grantClientCredentials,
+  issueToken,
+  pkceS256Challenge,
+  verifyToken,
+} from '../../src/mcp/oauth.js';
 
 function env(overrides: Partial<McpEnv> = {}): McpEnv {
   return {
@@ -126,5 +133,143 @@ describe('grantClientCredentials', () => {
     );
     assert.equal(r.ok, false);
     if (!r.ok) assert.equal(r.error, 'invalid_request');
+  });
+});
+
+describe('pkceS256Challenge', () => {
+  it('matches the RFC 7636 example', () => {
+    // RFC 7636 Appendix B
+    const verifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+    const challenge = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+    assert.equal(pkceS256Challenge(verifier), challenge);
+  });
+});
+
+describe('grantAuthorizationCode', () => {
+  const env0: McpEnv = {
+    clientId: 'env-client',
+    tokenSecret: 'sig-secret',
+    tokenTtlSeconds: 60,
+  };
+  const REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
+
+  function setup(): {
+    store: ReturnType<typeof createAuthStore>;
+    code: string;
+    verifier: string;
+    clientId: string;
+  } {
+    const store = createAuthStore();
+    const c = store.registerClient({ redirectUris: [REDIRECT] });
+    const verifier = 'a'.repeat(64);
+    const challenge = pkceS256Challenge(verifier);
+    const code = store.issueCode({
+      clientId: c.clientId,
+      redirectUri: REDIRECT,
+      codeChallenge: challenge,
+      codeChallengeMethod: 'S256',
+    });
+    return { store, code, verifier, clientId: c.clientId };
+  }
+
+  it('exchanges a valid code + verifier for a token', () => {
+    const { store, code, verifier, clientId } = setup();
+    const r = grantAuthorizationCode(
+      {
+        grantType: 'authorization_code',
+        code,
+        clientId,
+        redirectUri: REDIRECT,
+        codeVerifier: verifier,
+      },
+      env0,
+      store,
+    );
+    assert.equal(r.ok, true);
+  });
+
+  it('rejects mismatched code_verifier', () => {
+    const { store, code, clientId } = setup();
+    const r = grantAuthorizationCode(
+      {
+        grantType: 'authorization_code',
+        code,
+        clientId,
+        redirectUri: REDIRECT,
+        codeVerifier: 'b'.repeat(64),
+      },
+      env0,
+      store,
+    );
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.equal(r.error, 'invalid_grant');
+  });
+
+  it('rejects mismatched client_id', () => {
+    const { store, code, verifier } = setup();
+    const r = grantAuthorizationCode(
+      {
+        grantType: 'authorization_code',
+        code,
+        clientId: 'someone-else',
+        redirectUri: REDIRECT,
+        codeVerifier: verifier,
+      },
+      env0,
+      store,
+    );
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.equal(r.error, 'invalid_grant');
+  });
+
+  it('rejects mismatched redirect_uri', () => {
+    const { store, code, verifier, clientId } = setup();
+    const r = grantAuthorizationCode(
+      {
+        grantType: 'authorization_code',
+        code,
+        clientId,
+        redirectUri: 'https://elsewhere.example.com/cb',
+        codeVerifier: verifier,
+      },
+      env0,
+      store,
+    );
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.equal(r.error, 'invalid_grant');
+  });
+
+  it('rejects malformed code_verifier', () => {
+    const { store, code, clientId } = setup();
+    const r = grantAuthorizationCode(
+      {
+        grantType: 'authorization_code',
+        code,
+        clientId,
+        redirectUri: REDIRECT,
+        codeVerifier: 'too-short',
+      },
+      env0,
+      store,
+    );
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.equal(r.error, 'invalid_grant');
+  });
+
+  it('rejects unsupported grant_type', () => {
+    const { store, code, verifier, clientId } = setup();
+    const r = grantAuthorizationCode(
+      {
+        grantType: 'password',
+        code,
+        clientId,
+        redirectUri: REDIRECT,
+        codeVerifier: verifier,
+      },
+      env0,
+      store,
+    );
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.equal(r.error, 'unsupported_grant_type');
   });
 });

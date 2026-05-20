@@ -1,7 +1,11 @@
+import { timingSafeEqual } from 'node:crypto';
+
 import { Hono } from 'hono';
 
 import type { Env, McpEnv } from '../env.js';
-import { grantClientCredentials, verifyToken } from '../mcp/oauth.js';
+import { createAuthStore, type AuthStore, type RegisteredClient } from '../mcp/auth-store.js';
+import { renderConsent } from '../mcp/consent.js';
+import { grantAuthorizationCode, grantClientCredentials, verifyToken } from '../mcp/oauth.js';
 import { createMcpServer, type McpServer } from '../mcp/server.js';
 import { buildTools } from '../mcp/tools.js';
 import { createTimezoneResolver } from '../mcp/timezones.js';
@@ -11,16 +15,194 @@ export interface McpDeps {
   db: Db;
   env: Env;
   mcp: McpEnv;
+  authStore?: AuthStore;
 }
 
-export function mcpRoutes(deps: McpDeps): Hono {
+export interface McpAppRoutes {
+  mcp: Hono;
+  discovery: Hono;
+}
+
+function issuerFrom(reqUrl: string): string {
+  const u = new URL(reqUrl);
+  return `${u.protocol}//${u.host}`;
+}
+
+function authMetadata(issuer: string): Record<string, unknown> {
+  return {
+    issuer,
+    authorization_endpoint: `${issuer}/mcp/authorize`,
+    token_endpoint: `${issuer}/mcp/oauth/token`,
+    registration_endpoint: `${issuer}/mcp/register`,
+    grant_types_supported: ['authorization_code', 'client_credentials'],
+    response_types_supported: ['code'],
+    code_challenge_methods_supported: ['S256'],
+    token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
+  };
+}
+
+function resourceMetadata(issuer: string): Record<string, unknown> {
+  return {
+    resource: `${issuer}/mcp`,
+    authorization_servers: [issuer],
+    bearer_methods_supported: ['header'],
+  };
+}
+
+/**
+ * Build the MCP sub-apps. `mcp` is mounted under `/mcp`; `discovery` is
+ * mounted at `/` so RFC 8414 / RFC 9728 `.well-known` URLs sit at the root
+ * (which is what most MCP clients — including claude.ai — probe).
+ */
+export function mcpRoutes(deps: McpDeps): McpAppRoutes {
   const { db, env, mcp } = deps;
   const tz = createTimezoneResolver(db);
   const server: McpServer = createMcpServer(buildTools(db, tz));
+  const store = deps.authStore ?? createAuthStore();
+  store.bootstrap(mcp.clientId);
 
   const app = new Hono();
 
-  // OAuth: client_credentials grant.
+  // Kept under `/mcp/oauth/...` for backward compat with older clients.
+  app.get('/oauth/.well-known/oauth-authorization-server', (c) =>
+    c.json(authMetadata(issuerFrom(c.req.url))),
+  );
+
+  // --- Dynamic Client Registration (RFC 7591) ------------------------------
+
+  app.post('/register', async (c) => {
+    let body: Record<string, unknown>;
+    try {
+      body = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      return c.json(
+        { error: 'invalid_client_metadata', error_description: 'body must be JSON' },
+        400,
+      );
+    }
+
+    const redirectUris = body.redirect_uris;
+    if (!Array.isArray(redirectUris) || redirectUris.length === 0) {
+      return c.json(
+        { error: 'invalid_redirect_uri', error_description: 'redirect_uris is required' },
+        400,
+      );
+    }
+    for (const u of redirectUris) {
+      if (typeof u !== 'string' || !isAcceptableRedirectUri(u)) {
+        return c.json({ error: 'invalid_redirect_uri' }, 400);
+      }
+    }
+
+    const clientName = typeof body.client_name === 'string' ? body.client_name : null;
+    const client = store.registerClient({
+      redirectUris: redirectUris as string[],
+      clientName,
+    });
+    return c.json(
+      {
+        client_id: client.clientId,
+        client_id_issued_at: Math.floor(client.createdAt / 1000),
+        redirect_uris: client.redirectUris,
+        ...(client.clientName ? { client_name: client.clientName } : {}),
+        grant_types: ['authorization_code'],
+        response_types: ['code'],
+        token_endpoint_auth_method: 'none',
+      },
+      201,
+    );
+  });
+
+  // --- Authorization endpoint (auth code + PKCE) ---------------------------
+
+  app.get('/authorize', (c) => {
+    const q = c.req.query();
+    const v = validateAuthorizeParams(q, store);
+    if (v.kind === 'fatal') return c.text(`authorization error: ${v.message}`, 400);
+    if (v.kind === 'redirect') {
+      return c.redirect(
+        appendParams(v.redirectUri, {
+          error: v.error,
+          error_description: v.message,
+          state: q.state ?? '',
+        }),
+        302,
+      );
+    }
+    return c.html(
+      renderConsent({
+        clientId: v.client.clientId,
+        clientName: v.client.clientName,
+        redirectUri: q.redirect_uri!,
+        state: q.state ?? '',
+        codeChallenge: q.code_challenge!,
+        codeChallengeMethod: 'S256',
+        scope: q.scope ?? '',
+        error: null,
+      }),
+    );
+  });
+
+  app.post('/authorize', async (c) => {
+    const form = await c.req.parseBody();
+    const params: Record<string, string> = { response_type: 'code' };
+    for (const k of [
+      'client_id',
+      'redirect_uri',
+      'state',
+      'code_challenge',
+      'code_challenge_method',
+      'scope',
+      'password',
+    ]) {
+      const val = form[k];
+      if (typeof val === 'string') params[k] = val;
+    }
+
+    const v = validateAuthorizeParams(params, store);
+    if (v.kind === 'fatal') return c.text(`authorization error: ${v.message}`, 400);
+    if (v.kind === 'redirect') {
+      return c.redirect(
+        appendParams(v.redirectUri, {
+          error: v.error,
+          error_description: v.message,
+          state: params.state ?? '',
+        }),
+        302,
+      );
+    }
+
+    const password = params.password ?? '';
+    const a = Buffer.from(password);
+    const b = Buffer.from(env.readSecret);
+    const ok = a.length === b.length && timingSafeEqual(a, b);
+    if (!ok) {
+      return c.html(
+        renderConsent({
+          clientId: v.client.clientId,
+          clientName: v.client.clientName,
+          redirectUri: params.redirect_uri!,
+          state: params.state ?? '',
+          codeChallenge: params.code_challenge!,
+          codeChallengeMethod: 'S256',
+          scope: params.scope ?? '',
+          error: 'Invalid read secret.',
+        }),
+        401,
+      );
+    }
+
+    const code = store.issueCode({
+      clientId: v.client.clientId,
+      redirectUri: params.redirect_uri!,
+      codeChallenge: params.code_challenge!,
+      codeChallengeMethod: 'S256',
+    });
+    return c.redirect(appendParams(params.redirect_uri!, { code, state: params.state ?? '' }), 302);
+  });
+
+  // --- Token endpoint (both grants) ----------------------------------------
+
   app.post('/oauth/token', async (c) => {
     let params: URLSearchParams;
     const ct = c.req.header('content-type') ?? '';
@@ -30,8 +212,8 @@ export function mcpRoutes(deps: McpDeps): Hono {
       } else if (ct.includes('application/json')) {
         const body = (await c.req.json()) as Record<string, unknown>;
         params = new URLSearchParams();
-        for (const [k, v] of Object.entries(body)) {
-          if (typeof v === 'string') params.set(k, v);
+        for (const [k, val] of Object.entries(body)) {
+          if (typeof val === 'string') params.set(k, val);
         }
       } else {
         return c.json(
@@ -41,6 +223,36 @@ export function mcpRoutes(deps: McpDeps): Hono {
       }
     } catch {
       return c.json({ error: 'invalid_request', error_description: 'malformed body' }, 400);
+    }
+
+    const grantType = params.get('grant_type') ?? '';
+
+    if (grantType === 'authorization_code') {
+      const result = grantAuthorizationCode(
+        {
+          grantType,
+          code: params.get('code') ?? '',
+          redirectUri: params.get('redirect_uri') ?? '',
+          clientId: params.get('client_id') ?? '',
+          codeVerifier: params.get('code_verifier') ?? '',
+        },
+        mcp,
+        store,
+      );
+      if (!result.ok) {
+        return c.json(
+          {
+            error: result.error,
+            ...(result.description ? { error_description: result.description } : {}),
+          },
+          result.status as 400 | 401,
+        );
+      }
+      return c.json({
+        access_token: result.token.accessToken,
+        token_type: 'Bearer',
+        expires_in: result.token.expiresIn,
+      });
     }
 
     // RFC 6749 §2.3.1: client credentials may also be supplied via Basic auth.
@@ -57,7 +269,7 @@ export function mcpRoutes(deps: McpDeps): Hono {
     }
 
     const result = grantClientCredentials(
-      { clientId, clientSecret, grantType: params.get('grant_type') ?? '' },
+      { clientId, clientSecret, grantType },
       mcp,
       env.readSecret,
     );
@@ -77,28 +289,25 @@ export function mcpRoutes(deps: McpDeps): Hono {
     });
   });
 
-  // OAuth metadata discovery (RFC 8414).
-  app.get('/oauth/.well-known/oauth-authorization-server', (c) => {
-    const base = new URL(c.req.url);
-    const issuer = `${base.protocol}//${base.host}`;
-    return c.json({
-      issuer,
-      token_endpoint: `${issuer}/mcp/oauth/token`,
-      grant_types_supported: ['client_credentials'],
-      token_endpoint_auth_methods_supported: ['client_secret_post', 'client_secret_basic'],
-      response_types_supported: [],
-    });
-  });
+  // --- MCP endpoint (JSON-RPC over POST). Requires Bearer token. -----------
 
-  // MCP endpoint (JSON-RPC over POST). Requires Bearer token.
   app.post('/', async (c) => {
     const auth = c.req.header('authorization') ?? '';
+    const issuer = issuerFrom(c.req.url);
     if (!auth.toLowerCase().startsWith('bearer ')) {
+      c.header(
+        'WWW-Authenticate',
+        `Bearer realm="MCP", resource_metadata="${issuer}/.well-known/oauth-protected-resource"`,
+      );
       return c.json({ error: 'unauthorized' }, 401);
     }
     const token = auth.slice(7).trim();
     const v = verifyToken(token, mcp);
     if (!v.ok) {
+      c.header(
+        'WWW-Authenticate',
+        `Bearer realm="MCP", error="invalid_token", resource_metadata="${issuer}/.well-known/oauth-protected-resource"`,
+      );
       return c.json({ error: 'unauthorized', reason: v.reason }, 401);
     }
 
@@ -115,5 +324,89 @@ export function mcpRoutes(deps: McpDeps): Hono {
     return c.json(response);
   });
 
-  return app;
+  // --- Root-level discovery aliases ----------------------------------------
+
+  const discovery = new Hono();
+  discovery.get('/.well-known/oauth-authorization-server', (c) =>
+    c.json(authMetadata(issuerFrom(c.req.url))),
+  );
+  discovery.get('/.well-known/oauth-protected-resource', (c) =>
+    c.json(resourceMetadata(issuerFrom(c.req.url))),
+  );
+  // Per draft RFC 9728: the resource server may publish PRM at a path
+  // matching the resource URL, e.g. /.well-known/oauth-protected-resource/mcp.
+  discovery.get('/.well-known/oauth-protected-resource/mcp', (c) =>
+    c.json(resourceMetadata(issuerFrom(c.req.url))),
+  );
+
+  return { mcp: app, discovery };
+}
+
+// --- helpers ---------------------------------------------------------------
+
+type AuthorizeValidation =
+  | { kind: 'ok'; client: RegisteredClient }
+  | { kind: 'redirect'; redirectUri: string; error: string; message: string }
+  | { kind: 'fatal'; message: string };
+
+function validateAuthorizeParams(
+  q: Record<string, string | undefined>,
+  store: AuthStore,
+): AuthorizeValidation {
+  const clientId = q.client_id;
+  const redirectUri = q.redirect_uri;
+  if (!clientId) return { kind: 'fatal', message: 'missing client_id' };
+  if (!redirectUri) return { kind: 'fatal', message: 'missing redirect_uri' };
+
+  const client = store.getClient(clientId);
+  if (!client) return { kind: 'fatal', message: 'unknown client_id' };
+  if (!client.redirectUris.includes(redirectUri)) {
+    return { kind: 'fatal', message: 'redirect_uri not registered for this client_id' };
+  }
+
+  if (q.response_type !== 'code') {
+    return {
+      kind: 'redirect',
+      redirectUri,
+      error: 'unsupported_response_type',
+      message: 'only response_type=code is supported',
+    };
+  }
+  if (!q.code_challenge) {
+    return {
+      kind: 'redirect',
+      redirectUri,
+      error: 'invalid_request',
+      message: 'code_challenge is required (PKCE)',
+    };
+  }
+  if (q.code_challenge_method !== 'S256') {
+    return {
+      kind: 'redirect',
+      redirectUri,
+      error: 'invalid_request',
+      message: 'only code_challenge_method=S256 is supported',
+    };
+  }
+  return { kind: 'ok', client };
+}
+
+function appendParams(base: string, extra: Record<string, string>): string {
+  const u = new URL(base);
+  for (const [k, v] of Object.entries(extra)) {
+    if (v !== '') u.searchParams.set(k, v);
+  }
+  return u.toString();
+}
+
+function isAcceptableRedirectUri(uri: string): boolean {
+  try {
+    const parsed = new URL(uri);
+    const isLoopback =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+    return parsed.protocol === 'https:' || isLoopback;
+  } catch {
+    return false;
+  }
 }

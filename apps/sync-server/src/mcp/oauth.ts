@@ -1,6 +1,8 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 import type { McpEnv } from '../env.js';
+
+import type { AuthStore } from './auth-store.js';
 
 export interface TokenIssueResult {
   accessToken: string;
@@ -121,5 +123,82 @@ export function grantClientCredentials(
   if (!cidOk || !secOk) {
     return { ok: false, status: 401, error: 'invalid_client' };
   }
+  return { ok: true, token: issueToken(env, nowMs) };
+}
+
+/**
+ * Compute the PKCE S256 code challenge for a verifier.
+ *
+ * RFC 7636 §4.2: `BASE64URL(SHA256(ASCII(verifier)))`.
+ */
+export function pkceS256Challenge(verifier: string): string {
+  return b64urlEncode(createHash('sha256').update(verifier).digest());
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(Buffer.from(a), Buffer.from(b));
+}
+
+export interface AuthCodeRequest {
+  grantType: string;
+  code: string;
+  redirectUri: string;
+  clientId: string;
+  codeVerifier: string;
+}
+
+/**
+ * Validate an authorization_code grant + PKCE verifier and exchange it for a
+ * bearer token. The code is single-use — `consumeCode` deletes it regardless
+ * of validation outcome past the lookup.
+ */
+export function grantAuthorizationCode(
+  req: AuthCodeRequest,
+  env: McpEnv,
+  store: AuthStore,
+  nowMs: number = Date.now(),
+): GrantResult {
+  if (req.grantType !== 'authorization_code') {
+    return {
+      ok: false,
+      status: 400,
+      error: 'unsupported_grant_type',
+    };
+  }
+  if (!req.code || !req.clientId || !req.codeVerifier || !req.redirectUri) {
+    return { ok: false, status: 400, error: 'invalid_request', description: 'missing parameter' };
+  }
+  // RFC 7636: verifier is 43-128 chars of [A-Z a-z 0-9 - . _ ~]
+  if (!/^[A-Za-z0-9._~-]{43,128}$/.test(req.codeVerifier)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_grant',
+      description: 'malformed code_verifier',
+    };
+  }
+
+  const rec = store.consumeCode(req.code, nowMs);
+  if (!rec) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_grant',
+      description: 'code unknown or expired',
+    };
+  }
+  if (rec.clientId !== req.clientId) {
+    return { ok: false, status: 400, error: 'invalid_grant', description: 'client_id mismatch' };
+  }
+  if (rec.redirectUri !== req.redirectUri) {
+    return { ok: false, status: 400, error: 'invalid_grant', description: 'redirect_uri mismatch' };
+  }
+
+  const expected = pkceS256Challenge(req.codeVerifier);
+  if (!timingSafeEqualStr(expected, rec.codeChallenge)) {
+    return { ok: false, status: 400, error: 'invalid_grant', description: 'pkce mismatch' };
+  }
+
   return { ok: true, token: issueToken(env, nowMs) };
 }
