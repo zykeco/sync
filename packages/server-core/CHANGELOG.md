@@ -1,5 +1,18 @@
 # @zykeco/server-core
 
+## 0.4.0
+
+### Minor Changes
+
+- [`94abda5`](https://github.com/zykeco/sync/commit/94abda5e73320b0fb8087847439c4f7e72304e9c) Thanks [@ps73](https://github.com/ps73)! - Version alignment with `@zykeco/sync-server@0.4.0`.
+
+  No functional changes in these three packages since `0.3.0`. Bumped to keep the family on a single version line so self-hosters can pin one number across protocol, server-core, sync-client, and sync-server.
+
+### Patch Changes
+
+- Updated dependencies [[`94abda5`](https://github.com/zykeco/sync/commit/94abda5e73320b0fb8087847439c4f7e72304e9c)]:
+  - @zykeco/sync-protocol@0.4.0
+
 ## 0.3.0
 
 ### Minor Changes
