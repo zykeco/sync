@@ -29,15 +29,18 @@ interface RequestLike {
 }
 
 /**
- * Derive the public-facing issuer URL from the request.
+ * Derive the public-facing issuer URL.
  *
- * When the server runs behind a reverse proxy (the common deployment shape:
- * proxy terminates TLS, forwards plain HTTP), the request URL on the Node
- * socket reads `http://internal-host`. We need the public `https://` URL for
- * discovery + redirect targets, so trust `X-Forwarded-Proto` / `Host` if
- * present. Multi-value headers ("https, http"): take the first hop.
+ * Order of precedence:
+ *   1. `PUBLIC_URL` env var (the recommended, foolproof setting for
+ *      production: e.g. `https://sync.example.com`).
+ *   2. `X-Forwarded-Proto` + `X-Forwarded-Host` from the proxy.
+ *   3. The request URL on the Node socket.
+ *
+ * Operators running behind a TLS-terminating proxy should set `PUBLIC_URL`.
  */
-function issuerFrom(req: RequestLike): string {
+function issuerFrom(req: RequestLike, publicUrl: string | null): string {
+  if (publicUrl) return publicUrl;
   const u = new URL(req.url);
   const fwdProto = req.header('x-forwarded-proto')?.split(',')[0]?.trim();
   const fwdHost = req.header('x-forwarded-host')?.split(',')[0]?.trim();
@@ -91,7 +94,7 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
   // Kept under `/mcp/oauth/...` for backward compat with older clients.
   app.get('/oauth/.well-known/oauth-authorization-server', (c) => {
     addCorsHeaders(c);
-    return c.json(authMetadata(issuerFrom(c.req)));
+    return c.json(authMetadata(issuerFrom(c.req, env.publicUrl)));
   });
 
   // --- Dynamic Client Registration (RFC 7591) ------------------------------
@@ -325,7 +328,7 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
   // URL is interpreted as "server unreachable" by claude.ai.
 
   function buildWwwAuthenticate(req: RequestLike, reason?: string): string {
-    const issuer = issuerFrom(req);
+    const issuer = issuerFrom(req, env.publicUrl);
     const errPart = reason ? ', error="invalid_token"' : '';
     return `Bearer realm="MCP"${errPart}, resource_metadata="${issuer}/.well-known/oauth-protected-resource"`;
   }
@@ -398,17 +401,17 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
 
   discovery.get('/.well-known/oauth-authorization-server', (c) => {
     addCorsHeaders(c);
-    return c.json(authMetadata(issuerFrom(c.req)));
+    return c.json(authMetadata(issuerFrom(c.req, env.publicUrl)));
   });
   discovery.get('/.well-known/oauth-protected-resource', (c) => {
     addCorsHeaders(c);
-    return c.json(resourceMetadata(issuerFrom(c.req)));
+    return c.json(resourceMetadata(issuerFrom(c.req, env.publicUrl)));
   });
   // Per draft RFC 9728: the resource server may publish PRM at a path
   // matching the resource URL, e.g. /.well-known/oauth-protected-resource/mcp.
   discovery.get('/.well-known/oauth-protected-resource/mcp', (c) => {
     addCorsHeaders(c);
-    return c.json(resourceMetadata(issuerFrom(c.req)));
+    return c.json(resourceMetadata(issuerFrom(c.req, env.publicUrl)));
   });
 
   return { mcp: app, discovery };

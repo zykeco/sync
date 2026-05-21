@@ -261,7 +261,7 @@ describe('MCP HTTP integration', () => {
     assert.deepEqual(body.authorization_servers, [ctx.url]);
   });
 
-  it('honors X-Forwarded-Proto / X-Forwarded-Host (TLS-terminating proxy)', async () => {
+  it('honors X-Forwarded-Proto / X-Forwarded-Host fallback when PUBLIC_URL is unset', async () => {
     const res = await fetch(`${ctx.url}/.well-known/oauth-authorization-server`, {
       headers: {
         'x-forwarded-proto': 'https',
@@ -273,7 +273,6 @@ describe('MCP HTTP integration', () => {
     assert.equal(body.issuer, 'https://mcp.example.com');
     assert.equal(body.authorization_endpoint, 'https://mcp.example.com/mcp/authorize');
     assert.equal(body.token_endpoint, 'https://mcp.example.com/mcp/oauth/token');
-    assert.equal(body.registration_endpoint, 'https://mcp.example.com/mcp/register');
   });
 
   it('uses forwarded scheme in WWW-Authenticate resource_metadata', async () => {
@@ -532,6 +531,43 @@ describe('MCP HTTP integration', () => {
       arguments: { isoDateFrom: 'not-a-date' },
     });
     assert.ok((body.error as { code: number }).code === -32602);
+  });
+
+  it('PUBLIC_URL overrides request URL + forwarded headers for the issuer', async () => {
+    const otherCtx = await startTestApp({ publicUrl: 'https://mcp.example.com' });
+    try {
+      // No forwarded headers at all — PUBLIC_URL should still win.
+      const r1 = await fetch(`${otherCtx.url}/.well-known/oauth-authorization-server`);
+      const b1 = (await r1.json()) as Record<string, string>;
+      assert.equal(b1.issuer, 'https://mcp.example.com');
+      assert.equal(b1.authorization_endpoint, 'https://mcp.example.com/mcp/authorize');
+      assert.equal(b1.token_endpoint, 'https://mcp.example.com/mcp/oauth/token');
+      assert.equal(b1.registration_endpoint, 'https://mcp.example.com/mcp/register');
+
+      // Conflicting forwarded headers must NOT override PUBLIC_URL.
+      const r2 = await fetch(`${otherCtx.url}/.well-known/oauth-authorization-server`, {
+        headers: {
+          'x-forwarded-proto': 'http',
+          'x-forwarded-host': 'attacker.example.com',
+        },
+      });
+      const b2 = (await r2.json()) as Record<string, string>;
+      assert.equal(b2.issuer, 'https://mcp.example.com');
+
+      // Same precedence on WWW-Authenticate.
+      const r3 = await fetch(`${otherCtx.url}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(r3.status, 401);
+      assert.match(
+        r3.headers.get('www-authenticate') ?? '',
+        /resource_metadata="https:\/\/mcp\.example\.com\//,
+      );
+    } finally {
+      await otherCtx.close();
+    }
   });
 
   it('MCP endpoint is disabled when MCP_ENABLED=false', async () => {

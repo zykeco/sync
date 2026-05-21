@@ -20,6 +20,7 @@ export interface TestEnvOverrides {
   mcpTokenTtlSeconds?: number;
   readSecret?: string;
   writeSecret?: string;
+  publicUrl?: string | null;
 }
 
 import { mkdtempSync } from 'node:fs';
@@ -33,6 +34,7 @@ export function makeEnv(overrides: TestEnvOverrides = {}): Env {
     databaseUrl: `file:${join(dir, 'sync.db')}`,
     readSecret: overrides.readSecret ?? 'read-test-secret',
     writeSecret: overrides.writeSecret ?? 'write-test-secret',
+    publicUrl: overrides.publicUrl ?? null,
     mcp:
       overrides.mcpEnabled === false
         ? null
