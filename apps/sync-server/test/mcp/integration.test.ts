@@ -261,6 +261,38 @@ describe('MCP HTTP integration', () => {
     assert.deepEqual(body.authorization_servers, [ctx.url]);
   });
 
+  it('honors X-Forwarded-Proto / X-Forwarded-Host (TLS-terminating proxy)', async () => {
+    const res = await fetch(`${ctx.url}/.well-known/oauth-authorization-server`, {
+      headers: {
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'mcp.example.com',
+      },
+    });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as Record<string, string>;
+    assert.equal(body.issuer, 'https://mcp.example.com');
+    assert.equal(body.authorization_endpoint, 'https://mcp.example.com/mcp/authorize');
+    assert.equal(body.token_endpoint, 'https://mcp.example.com/mcp/oauth/token');
+    assert.equal(body.registration_endpoint, 'https://mcp.example.com/mcp/register');
+  });
+
+  it('uses forwarded scheme in WWW-Authenticate resource_metadata', async () => {
+    const res = await fetch(`${ctx.url}/mcp`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'mcp.example.com',
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(res.status, 401);
+    assert.match(
+      res.headers.get('www-authenticate') ?? '',
+      /resource_metadata="https:\/\/mcp\.example\.com\//,
+    );
+  });
+
   it('returns WWW-Authenticate with resource_metadata on 401', async () => {
     const res = await fetch(`${ctx.url}/mcp`, {
       method: 'POST',
