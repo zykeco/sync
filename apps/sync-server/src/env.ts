@@ -5,6 +5,14 @@ export interface Env {
   databaseUrl: string;
   readSecret: string;
   writeSecret: string;
+  /**
+   * Public-facing base URL (no trailing slash), e.g. `https://sync.example.com`.
+   * Used to build OAuth discovery + redirect URLs. When unset, the issuer is
+   * derived from the incoming request (with `X-Forwarded-Proto` / `Host`
+   * honored) — which is fine for tests + local dev but unreliable behind some
+   * proxy setups. Production deployments should set this explicitly.
+   */
+  publicUrl: string | null;
   mcp: McpEnv | null;
 }
 
@@ -20,6 +28,8 @@ export function loadEnv(): Env {
   const readSecret = required('READ_SECRET');
   const writeSecret = required('WRITE_SECRET');
 
+  const publicUrl = process.env.PUBLIC_URL ? normalizePublicUrl(process.env.PUBLIC_URL) : null;
+
   const mcpEnabled = (process.env.MCP_ENABLED ?? 'true').toLowerCase() !== 'false';
   const mcp = mcpEnabled
     ? {
@@ -29,7 +39,21 @@ export function loadEnv(): Env {
       }
     : null;
 
-  return { port, databaseUrl, readSecret, writeSecret, mcp };
+  return { port, databaseUrl, readSecret, writeSecret, publicUrl, mcp };
+}
+
+function normalizePublicUrl(raw: string): string {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new Error(`PUBLIC_URL is not a valid URL: ${raw}`);
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new Error(`PUBLIC_URL must use http or https: ${raw}`);
+  }
+  // Drop any trailing slash so callers can do `${publicUrl}/mcp/...`.
+  return `${u.protocol}//${u.host}${u.pathname.replace(/\/$/, '')}`;
 }
 
 function required(name: string): string {

@@ -46,12 +46,13 @@ node index.js
 
 The server reads these via `process.env` (and `.env` if present):
 
-| Var            | Default               | Purpose                                                                          |
-| -------------- | --------------------- | -------------------------------------------------------------------------------- |
-| `PORT`         | `3000`                | HTTP listen port.                                                                |
-| `DATABASE_URL` | `file:./data/sync.db` | libsql connection string. Accepts local SQLite (`file:`) or remote libsql/Turso. |
-| `READ_SECRET`  | _required_            | Bearer token for read endpoints (currently unused — reads are not exposed).      |
-| `WRITE_SECRET` | _required_            | Bearer token for write + delete + wipe endpoints.                                |
+| Var            | Default               | Purpose                                                                                                                                                                                          |
+| -------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PORT`         | `3000`                | HTTP listen port.                                                                                                                                                                                |
+| `DATABASE_URL` | `file:./data/sync.db` | libsql connection string. Accepts local SQLite (`file:`) or remote libsql/Turso.                                                                                                                 |
+| `READ_SECRET`  | _required_            | Bearer token for read endpoints (currently unused — reads are not exposed).                                                                                                                      |
+| `WRITE_SECRET` | _required_            | Bearer token for write + delete + wipe endpoints.                                                                                                                                                |
+| `PUBLIC_URL`   | _unset_               | Public base URL, e.g. `https://sync.example.com`. Used as the OAuth issuer for MCP discovery + redirect URLs. **Set this when running behind a TLS-terminating reverse proxy** (see MCP server). |
 
 `zyke-sync-startup` generates 32-byte hex values for both secrets if they're missing, writes the file with mode `0600`, and leaves existing values alone on subsequent runs.
 
@@ -118,6 +119,18 @@ The server ships an [MCP](https://modelcontextprotocol.io) endpoint at `POST /mc
 | `MCP_TOKEN_SECRET`      | _req._  | HMAC key for signing bearer tokens. ≥ 32 random bytes. Treat as a secret.                          |
 | `MCP_TOKEN_TTL_SECONDS` | `3600`  | Bearer token lifetime.                                                                             |
 
+### HTTPS requirement & `PUBLIC_URL`
+
+The MCP authorization-code flow (OAuth 2.1) requires **HTTPS** in production — claude.ai and other MCP clients refuse to follow `http://` authorization endpoints. The sync server itself terminates plain HTTP; run it behind a reverse proxy (Caddy / Traefik / nginx) that terminates TLS.
+
+**Set `PUBLIC_URL` to your public HTTPS URL** so discovery + redirect URLs are correct:
+
+```
+PUBLIC_URL=https://sync.example.com
+```
+
+When `PUBLIC_URL` is set, it always wins. Without it, the server falls back to `X-Forwarded-Proto` + `X-Forwarded-Host` from the proxy, then to the request URL as last resort. The fallback is fragile (depends on the proxy setting the headers correctly), so the explicit env var is recommended for any production deployment.
+
 ### Endpoints
 
 | Method | Path                                      | Purpose                                                 |
@@ -132,7 +145,9 @@ The server ships an [MCP](https://modelcontextprotocol.io) endpoint at `POST /mc
 
 ### Connecting Claude.ai (web or desktop) as a custom connector
 
-1. **Deploy your server with `MCP_*` env vars set** and confirm it answers on a public HTTPS URL. From a browser, `https://YOUR_HOST/.well-known/oauth-authorization-server` should return JSON. If you self-host behind a proxy, make sure that path is forwarded to the sync server.
+1. **Deploy your server with `PUBLIC_URL` + `MCP_*` env vars set** behind a TLS-terminating proxy. Confirm:
+   - `https://YOUR_HOST/.well-known/oauth-authorization-server` returns JSON
+   - The `issuer` field in that JSON is your **`https://`** URL, not `http://`. (If it's `http`, set `PUBLIC_URL` and restart.)
 2. **Open Claude.ai → Settings → Connectors → Add custom connector.**
 3. **Server URL:** enter `https://YOUR_HOST/mcp` (the `/mcp` path matters — that's the JSON-RPC endpoint, not the host root).
 4. **Click Connect.** Claude.ai will:
