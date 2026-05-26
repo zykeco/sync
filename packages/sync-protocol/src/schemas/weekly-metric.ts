@@ -7,6 +7,7 @@ export const WeeklyMetricWrite = Type.Object({
   weekStartIsoDate: IsoDate,
   metricKey: MetricKey,
   value: Type.Number(),
+  metadata: Type.Optional(Type.Unknown()),
   createdAt: UnixMs,
   updatedAt: UnixMs,
 });

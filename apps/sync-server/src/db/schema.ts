@@ -42,6 +42,7 @@ export const weeklyMetrics = sqliteTable(
     weekStartIsoDate: text('week_start_iso_date').notNull(),
     metricKey: text('metric_key').notNull(),
     value: real('value').notNull(),
+    metadata: text('metadata', { mode: 'json' }),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },

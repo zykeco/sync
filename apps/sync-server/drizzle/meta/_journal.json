@@ -15,6 +15,13 @@
       "when": 1779290742275,
       "tag": "0001_sweet_firebird",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1779783270803,
+      "tag": "0002_weekly_metric_metadata",
+      "breakpoints": true
     }
   ]
 }
