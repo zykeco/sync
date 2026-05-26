@@ -1,5 +1,12 @@
 # @zykeco/server-core
 
+## 0.5.1
+
+### Patch Changes
+
+- Updated dependencies [[`5198531`](https://github.com/zykeco/sync/commit/5198531049c560771cab952c4ae86ca402da50dc)]:
+  - @zykeco/sync-protocol@0.6.0
+
 ## 0.5.0
 
 ### Minor Changes
