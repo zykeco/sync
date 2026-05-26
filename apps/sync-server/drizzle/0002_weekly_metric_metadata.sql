@@ -1,0 +1,1 @@
+ALTER TABLE `weekly_metrics` ADD `metadata` text;

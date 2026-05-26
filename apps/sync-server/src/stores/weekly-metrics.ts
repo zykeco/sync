@@ -14,6 +14,7 @@ export function createWeeklyMetricsStore(db: Db): WeeklyMetricsStore {
         weekStartIsoDate: r.weekStartIsoDate,
         metricKey: r.metricKey,
         value: r.value,
+        metadata: r.metadata ?? null,
         createdAt: r.createdAt,
         updatedAt: r.updatedAt,
       }));
@@ -26,6 +27,7 @@ export function createWeeklyMetricsStore(db: Db): WeeklyMetricsStore {
             weekStartIsoDate: sql`excluded.week_start_iso_date`,
             metricKey: sql`excluded.metric_key`,
             value: sql`excluded.value`,
+            metadata: sql`excluded.metadata`,
             createdAt: sql`excluded.created_at`,
             updatedAt: sql`excluded.updated_at`,
           },
