@@ -1,5 +1,13 @@
 # @zykeco/sync-server
 
+## 0.8.1
+
+### Patch Changes
+
+- Updated dependencies [[`925f1da`](https://github.com/zykeco/sync/commit/925f1da593cf1ec34d2c4cd6063276ccf01299a5)]:
+  - @zykeco/sync-protocol@0.7.0
+  - @zykeco/server-core@0.6.0
+
 ## 0.8.0
 
 ### Minor Changes
