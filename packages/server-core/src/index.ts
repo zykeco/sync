@@ -8,3 +8,5 @@ export * from './user-profile.js';
 export * from './daily-stress-burden.js';
 export * from './heart-rate-minute.js';
 export * from './hr-zone-history.js';
+export * from './activities.js';
+export * from './activity-heart-rate.js';

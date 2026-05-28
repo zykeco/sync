@@ -1,4 +1,6 @@
 import {
+  ActivitiesBatchAck,
+  ActivityHeartRatesBatchAck,
   DailyMetricsBatchAck,
   DailyStressBurdensBatchAck,
   DeletionsBatchAck,
@@ -8,6 +10,8 @@ import {
   UserProfilesBatchAck,
   UserTimezonesBatchAck,
   WeeklyMetricsBatchAck,
+  type ActivityHeartRateWrite,
+  type ActivityWrite,
   type DailyMetricWrite,
   type DailyStressBurdenWrite,
   type HeartRateMinuteWrite,
@@ -31,6 +35,8 @@ export interface SyncData {
   dailyStressBurden?: DailyStressBurdenWrite[];
   heartRateMinute?: HeartRateMinuteWrite[];
   hrZoneHistory?: HrZoneHistoryWrite[];
+  activities?: ActivityWrite[];
+  activityHeartRate?: ActivityHeartRateWrite[];
 }
 
 export interface SyncDeletions {
@@ -42,6 +48,8 @@ export interface SyncDeletions {
   dailyStressBurden?: number[];
   heartRateMinute?: number[];
   hrZoneHistory?: number[];
+  activities?: number[];
+  activityHeartRate?: number[];
 }
 
 export interface PushResult {
@@ -112,6 +120,18 @@ const NAMESPACES: Record<SyncNamespace, NamespaceSpec> = {
     deletePath: '/v1/sync/hr-zone-history/delete',
     batchSchema: HrZoneHistoriesBatchAck,
   },
+  activities: {
+    namespace: 'activities',
+    batchPath: '/v1/sync/activities/batch',
+    deletePath: '/v1/sync/activities/delete',
+    batchSchema: ActivitiesBatchAck,
+  },
+  activityHeartRate: {
+    namespace: 'activityHeartRate',
+    batchPath: '/v1/sync/activity-heart-rate/batch',
+    deletePath: '/v1/sync/activity-heart-rate/delete',
+    batchSchema: ActivityHeartRatesBatchAck,
+  },
 };
 
 const ALL_NAMESPACES: readonly SyncNamespace[] = [
@@ -123,6 +143,8 @@ const ALL_NAMESPACES: readonly SyncNamespace[] = [
   'dailyStressBurden',
   'heartRateMinute',
   'hrZoneHistory',
+  'activities',
+  'activityHeartRate',
 ];
 
 function emptyIdMap(): Record<SyncNamespace, number[]> {
@@ -135,6 +157,8 @@ function emptyIdMap(): Record<SyncNamespace, number[]> {
     dailyStressBurden: [],
     heartRateMinute: [],
     hrZoneHistory: [],
+    activities: [],
+    activityHeartRate: [],
   };
 }
 

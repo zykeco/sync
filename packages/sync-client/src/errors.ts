@@ -22,7 +22,9 @@ export type SyncNamespace =
   | 'userProfile'
   | 'dailyStressBurden'
   | 'heartRateMinute'
-  | 'hrZoneHistory';
+  | 'hrZoneHistory'
+  | 'activities'
+  | 'activityHeartRate';
 
 export class SyncClientError extends Error {
   readonly code: SyncClientErrorCode;

@@ -12,6 +12,8 @@ export interface WipeResult {
     dailyStressBurden: number;
     heartRateMinute: number;
     hrZoneHistory: number;
+    activities: number;
+    activityHeartRate: number;
   };
   serverNowMs: number;
 }

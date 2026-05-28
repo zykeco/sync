@@ -1,4 +1,6 @@
 import type {
+  ActivitiesStore,
+  ActivityHeartRateStore,
   AuthConfig,
   DailyMetricsStore,
   DailyStressBurdenStore,
@@ -25,6 +27,8 @@ export function wipeRoutes(
     dailyStressBurden: DailyStressBurdenStore;
     heartRateMinute: HeartRateMinuteStore;
     hrZoneHistory: HrZoneHistoryStore;
+    activities: ActivitiesStore;
+    activityHeartRate: ActivityHeartRateStore;
   },
   auth: AuthConfig,
 ): Hono {
@@ -43,6 +47,8 @@ export function wipeRoutes(
       dailyStressBurden,
       heartRateMinute,
       hrZoneHistory,
+      activities,
+      activityHeartRate,
     ] = await Promise.all([
       stores.dailyMetrics.wipeAll(),
       stores.weeklyMetrics.wipeAll(),
@@ -52,6 +58,8 @@ export function wipeRoutes(
       stores.dailyStressBurden.wipeAll(),
       stores.heartRateMinute.wipeAll(),
       stores.hrZoneHistory.wipeAll(),
+      stores.activities.wipeAll(),
+      stores.activityHeartRate.wipeAll(),
     ]);
 
     return c.json({
@@ -64,6 +72,8 @@ export function wipeRoutes(
         dailyStressBurden,
         heartRateMinute,
         hrZoneHistory,
+        activities,
+        activityHeartRate,
       },
       serverNowMs: Date.now(),
     });

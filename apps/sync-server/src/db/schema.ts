@@ -164,3 +164,65 @@ export const hrZoneHistory = sqliteTable(
     uniqueEffective: uniqueIndex('hrzh_unique_effective_idx').on(t.effectiveFromIsoDate),
   }),
 );
+
+export const activities = sqliteTable(
+  'activities',
+  {
+    id: integer('id').primaryKey({ autoIncrement: false }),
+    type: text('type'),
+    source: text('source').notNull(),
+    startedAtUtc: integer('started_at_utc').notNull(),
+    endedAtUtc: integer('ended_at_utc').notNull(),
+    title: text('title'),
+    notes: text('notes'),
+    sRpe: integer('s_rpe'),
+    feelingBefore: integer('feeling_before'),
+    feelingAfter: integer('feeling_after'),
+    deviceId: text('device_id'),
+    indoorOutdoor: text('indoor_outdoor'),
+    avgBpm: real('avg_bpm'),
+    maxBpm: real('max_bpm'),
+    minBpm: real('min_bpm'),
+    hrSampleCount: integer('hr_sample_count'),
+    trimp: real('trimp'),
+    cardioLoad: real('cardio_load'),
+    movementLoad: real('movement_load'),
+    loadScore: real('load_score'),
+    hrSpikes: integer('hr_spikes'),
+    calories: real('calories'),
+    hrZoneDistribution: text('hr_zone_distribution'),
+    accelEnergyTotal: real('accel_energy_total'),
+    recoveryHrBpm: real('recovery_hr_bpm'),
+    distanceMeters: real('distance_meters'),
+    avgPaceSecPerKm: real('avg_pace_sec_per_km'),
+    elevationGainMeters: real('elevation_gain_meters'),
+    weatherTempCelsius: real('weather_temp_celsius'),
+    weatherHumidityPct: real('weather_humidity_pct'),
+    weatherCondition: text('weather_condition'),
+    weatherWindSpeedMs: real('weather_wind_speed_ms'),
+    isDeleted: integer('is_deleted').notNull().default(0),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => ({
+    updatedIdx: index('act_updated_idx').on(t.updatedAt),
+    isDeletedIdx: index('act_is_deleted_idx').on(t.isDeleted),
+  }),
+);
+
+export const activityHeartRate = sqliteTable(
+  'activity_heart_rate',
+  {
+    id: integer('id').primaryKey({ autoIncrement: false }),
+    activityId: integer('activity_id').notNull(),
+    offsetMs: integer('offset_ms').notNull(),
+    bpm: real('bpm').notNull(),
+  },
+  (t) => ({
+    activityIdx: index('ahr_activity_idx').on(t.activityId),
+    uniqueActivityOffset: uniqueIndex('ahr_unique_activity_offset_idx').on(
+      t.activityId,
+      t.offsetMs,
+    ),
+  }),
+);

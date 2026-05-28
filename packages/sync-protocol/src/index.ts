@@ -8,5 +8,7 @@ export * from './schemas/user-profile.js';
 export * from './schemas/daily-stress-burden.js';
 export * from './schemas/heart-rate-minute.js';
 export * from './schemas/hr-zone-history.js';
+export * from './schemas/activities.js';
+export * from './schemas/activity-heart-rate.js';
 export * from './schemas/wipe.js';
 export * from './errors.js';
