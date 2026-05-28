@@ -1,5 +1,11 @@
 # @zykeco/sync-protocol
 
+## 0.7.0
+
+### Minor Changes
+
+- [`925f1da`](https://github.com/zykeco/sync/commit/925f1da593cf1ec34d2c4cd6063276ccf01299a5) Thanks [@ps73](https://github.com/ps73)! - Add activities and activity heart rate sync namespaces
+
 ## 0.6.0
 
 ### Minor Changes
