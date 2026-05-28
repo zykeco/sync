@@ -22,6 +22,13 @@
       "when": 1779783270803,
       "tag": "0002_weekly_metric_metadata",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1779956270239,
+      "tag": "0003_real_kate_bishop",
+      "breakpoints": true
     }
   ]
 }

@@ -3,6 +3,8 @@ import { Hono } from 'hono';
 
 import type { Db } from './db/client.js';
 import type { Env } from './env.js';
+import { activitiesRoutes } from './routes/activities.js';
+import { activityHeartRateRoutes } from './routes/activity-heart-rate.js';
 import { dailyMetricsRoutes } from './routes/daily-metrics.js';
 import { dailyStressBurdenRoutes } from './routes/daily-stress-burden.js';
 import { healthRoutes } from './routes/health.js';
@@ -14,6 +16,8 @@ import { userProfileRoutes } from './routes/user-profile.js';
 import { userTimezonesRoutes } from './routes/user-timezones.js';
 import { weeklyMetricsRoutes } from './routes/weekly-metrics.js';
 import { wipeRoutes } from './routes/wipe.js';
+import { createActivitiesStore } from './stores/activities.js';
+import { createActivityHeartRateStore } from './stores/activity-heart-rate.js';
 import { createDailyMetricsStore } from './stores/daily-metrics.js';
 import { createDailyStressBurdenStore } from './stores/daily-stress-burden.js';
 import { createHeartRateMinuteStore } from './stores/heart-rate-minute.js';
@@ -37,6 +41,8 @@ export function buildApp(db: Db, env: Env): Hono {
   const dailyStressBurdenStore = createDailyStressBurdenStore(db);
   const heartRateMinuteStore = createHeartRateMinuteStore(db);
   const hrZoneHistoryStore = createHrZoneHistoryStore(db);
+  const activitiesStore = createActivitiesStore(db);
+  const activityHeartRateStore = createActivityHeartRateStore(db);
 
   app.route('/v1/sync/daily-metrics', dailyMetricsRoutes(dailyMetricsStore, auth));
   app.route('/v1/sync/weekly-metrics', weeklyMetricsRoutes(weeklyMetricsStore, auth));
@@ -46,6 +52,8 @@ export function buildApp(db: Db, env: Env): Hono {
   app.route('/v1/sync/daily-stress-burden', dailyStressBurdenRoutes(dailyStressBurdenStore, auth));
   app.route('/v1/sync/heart-rate-minute', heartRateMinuteRoutes(heartRateMinuteStore, auth));
   app.route('/v1/sync/hr-zone-history', hrZoneHistoryRoutes(hrZoneHistoryStore, auth));
+  app.route('/v1/sync/activities', activitiesRoutes(activitiesStore, auth));
+  app.route('/v1/sync/activity-heart-rate', activityHeartRateRoutes(activityHeartRateStore, auth));
   app.route(
     '/v1/sync/wipe',
     wipeRoutes(
@@ -58,6 +66,8 @@ export function buildApp(db: Db, env: Env): Hono {
         dailyStressBurden: dailyStressBurdenStore,
         heartRateMinute: heartRateMinuteStore,
         hrZoneHistory: hrZoneHistoryStore,
+        activities: activitiesStore,
+        activityHeartRate: activityHeartRateStore,
       },
       auth,
     ),

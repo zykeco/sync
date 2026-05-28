@@ -139,6 +139,30 @@ export async function startTestServer(
     return c.json({ deleted: body.ids, serverNowMs: Date.now() });
   });
 
+  // Stub routes for remaining namespaces (auth-only, no in-memory store)
+  for (const ns of [
+    'user-timezones',
+    'user-profile',
+    'daily-stress-burden',
+    'heart-rate-minute',
+    'hr-zone-history',
+    'activities',
+    'activity-heart-rate',
+  ]) {
+    app.post(`/v1/sync/${ns}/batch`, async (c) => {
+      if (!checkAuth(c.req.header('authorization'), 'write'))
+        return c.json({ error: 'unauthorized' }, 401);
+      const body = (await c.req.json()) as { rows: { id: number }[] };
+      return c.json({ stored: body.rows.map((r) => r.id), serverNowMs: Date.now() });
+    });
+    app.post(`/v1/sync/${ns}/delete`, async (c) => {
+      if (!checkAuth(c.req.header('authorization'), 'write'))
+        return c.json({ error: 'unauthorized' }, 401);
+      const body = (await c.req.json()) as { ids: number[] };
+      return c.json({ deleted: body.ids, serverNowMs: Date.now() });
+    });
+  }
+
   // Wipe
   app.post('/v1/sync/wipe', async (c) => {
     if (!checkAuth(c.req.header('authorization'), 'write'))
@@ -156,6 +180,8 @@ export async function startTestServer(
       dailyStressBurden: 0,
       heartRateMinute: 0,
       hrZoneHistory: 0,
+      activities: 0,
+      activityHeartRate: 0,
     };
     store.dailyMetrics.length = 0;
     store.weeklyMetrics.length = 0;

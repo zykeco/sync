@@ -39,6 +39,8 @@ describe('createSyncClient', () => {
       dailyStressBurden: [],
       heartRateMinute: [],
       hrZoneHistory: [],
+      activities: [],
+      activityHeartRate: [],
     };
     expect(result.stored).toEqual(emptyMap);
     expect(result.deleted).toEqual(emptyMap);
@@ -277,6 +279,8 @@ describe('createSyncClient', () => {
       dailyStressBurden: 0,
       heartRateMinute: 0,
       hrZoneHistory: 0,
+      activities: 0,
+      activityHeartRate: 0,
     });
     expect(srv.store.dailyMetrics).toHaveLength(0);
     expect(srv.store.weeklyMetrics).toHaveLength(0);
