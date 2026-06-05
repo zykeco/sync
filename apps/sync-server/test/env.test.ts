@@ -35,7 +35,7 @@ function baseValid(extra: Record<string, string | undefined> = {}): void {
     WRITE_SECRET: 'w',
     MCP_ENABLED: 'true',
     MCP_CLIENT_ID: 'cid',
-    MCP_TOKEN_SECRET: 'sek',
+    MCP_TOKEN_SECRET: 'x'.repeat(32),
     MCP_TOKEN_TTL_SECONDS: undefined,
     MCP_REFRESH_ENABLED: undefined,
     MCP_REFRESH_TTL_SECONDS: undefined,
@@ -101,5 +101,21 @@ describe('loadEnv — MCP TTL validation', () => {
     baseValid({ MCP_ENABLED: 'false', MCP_REFRESH_TTL_SECONDS: 'garbage' });
     const env = loadEnv();
     assert.equal(env.mcp, null);
+  });
+
+  it('rejects a too-short MCP_TOKEN_SECRET', () => {
+    baseValid({ MCP_TOKEN_SECRET: 'short' });
+    assert.throws(() => loadEnv(), /MCP_TOKEN_SECRET must be at least 32 characters/);
+  });
+
+  it('accepts a 32-char MCP_TOKEN_SECRET', () => {
+    baseValid({ MCP_TOKEN_SECRET: 'a'.repeat(32) });
+    const env = loadEnv();
+    assert.equal(env.mcp!.tokenSecret.length, 32);
+  });
+
+  it('does not validate the secret length when MCP is disabled', () => {
+    baseValid({ MCP_ENABLED: 'false', MCP_TOKEN_SECRET: 'short' });
+    assert.equal(loadEnv().mcp, null);
   });
 });

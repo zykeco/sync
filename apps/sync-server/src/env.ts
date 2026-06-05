@@ -52,7 +52,7 @@ export function loadEnv(): Env {
     }
     mcp = {
       clientId: required('MCP_CLIENT_ID'),
-      tokenSecret: required('MCP_TOKEN_SECRET'),
+      tokenSecret: requiredSecret('MCP_TOKEN_SECRET', 32),
       tokenTtlSeconds: positiveIntEnv('MCP_TOKEN_TTL_SECONDS', 3600),
       refreshEnabled: (process.env.MCP_REFRESH_ENABLED ?? 'true').toLowerCase() !== 'false',
       refreshTtlSeconds,
@@ -77,6 +77,21 @@ function positiveIntEnv(name: string, def: number): number {
     throw new Error(`${name} must be a positive integer (got: ${raw})`);
   }
   return n;
+}
+
+/**
+ * Like `required`, but additionally enforces a minimum length. Used for the
+ * HMAC signing secret: it now protects refresh tokens that live for weeks, so a
+ * short/guessable value would let an attacker forge long-lived bearer tokens.
+ * The `>= 32 chars` floor admits a raw 32-byte secret (and any longer hex/base64
+ * encoding of one) while rejecting placeholder values like `change-me-...`.
+ */
+function requiredSecret(name: string, minLen: number): string {
+  const value = required(name);
+  if (value.length < minLen) {
+    throw new Error(`${name} must be at least ${minLen} characters (got ${value.length})`);
+  }
+  return value;
 }
 
 function normalizePublicUrl(raw: string): string {

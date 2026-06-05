@@ -112,15 +112,15 @@ The server ships an [MCP](https://modelcontextprotocol.io) endpoint at `POST /mc
 
 ### Required env vars
 
-| Var                           | Default   | Purpose                                                                                            |
-| ----------------------------- | --------- | -------------------------------------------------------------------------------------------------- |
-| `MCP_ENABLED`                 | `true`    | Set `false` to disable the `/mcp` mount entirely.                                                  |
-| `MCP_CLIENT_ID`               | _req._    | Bootstrap client ID for the headless `client_credentials` grant. Public — pick anything memorable. |
-| `MCP_TOKEN_SECRET`            | _req._    | HMAC key for signing bearer tokens. ≥ 32 random bytes. Treat as a secret.                          |
-| `MCP_TOKEN_TTL_SECONDS`       | `3600`    | Bearer (access) token lifetime.                                                                    |
-| `MCP_REFRESH_ENABLED`         | `true`    | Issue refresh tokens on the auth-code grant so clients renew without re-login. `false` to disable. |
-| `MCP_REFRESH_TTL_SECONDS`     | `2592000` | Sliding refresh-token lifetime (30 d). Each refresh re-issues with a fresh window.                 |
-| `MCP_REFRESH_MAX_TTL_SECONDS` | `7776000` | Absolute cap on a refresh chain from first issue (90 d). After this, re-auth is required.          |
+| Var                           | Default   | Purpose                                                                                                                                               |
+| ----------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MCP_ENABLED`                 | `true`    | Set `false` to disable the `/mcp` mount entirely.                                                                                                     |
+| `MCP_CLIENT_ID`               | _req._    | Bootstrap client ID for the headless `client_credentials` grant. Public — pick anything memorable.                                                    |
+| `MCP_TOKEN_SECRET`            | _req._    | HMAC key for signing access + refresh tokens. **Must be ≥ 32 chars (enforced at startup)** — generate with `openssl rand -hex 32`. Treat as a secret. |
+| `MCP_TOKEN_TTL_SECONDS`       | `3600`    | Bearer (access) token lifetime.                                                                                                                       |
+| `MCP_REFRESH_ENABLED`         | `true`    | Issue refresh tokens on the auth-code grant so clients renew without re-login. `false` to disable.                                                    |
+| `MCP_REFRESH_TTL_SECONDS`     | `2592000` | Sliding refresh-token lifetime (30 d). Each refresh re-issues with a fresh window.                                                                    |
+| `MCP_REFRESH_MAX_TTL_SECONDS` | `7776000` | Absolute cap on a refresh chain from first issue (90 d). After this, re-auth is required.                                                             |
 
 ### HTTPS requirement & `PUBLIC_URL`
 
