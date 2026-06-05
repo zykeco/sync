@@ -6,8 +6,11 @@ import type { McpEnv } from '../../src/env.js';
 import {
   grantAuthorizationCode,
   grantClientCredentials,
+  grantRefreshToken,
+  issueRefreshToken,
   issueToken,
   pkceS256Challenge,
+  verifyRefreshToken,
   verifyToken,
 } from '../../src/mcp/oauth.js';
 
@@ -16,6 +19,9 @@ function env(overrides: Partial<McpEnv> = {}): McpEnv {
     clientId: 'cid-abc',
     tokenSecret: 'super-secret-key',
     tokenTtlSeconds: 60,
+    refreshEnabled: true,
+    refreshTtlSeconds: 2592000,
+    refreshMaxTtlSeconds: 7776000,
     ...overrides,
   };
 }
@@ -150,6 +156,9 @@ describe('grantAuthorizationCode', () => {
     clientId: 'env-client',
     tokenSecret: 'sig-secret',
     tokenTtlSeconds: 60,
+    refreshEnabled: true,
+    refreshTtlSeconds: 2592000,
+    refreshMaxTtlSeconds: 7776000,
   };
   const REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
 
@@ -186,6 +195,29 @@ describe('grantAuthorizationCode', () => {
       store,
     );
     assert.equal(r.ok, true);
+    if (r.ok) {
+      assert.ok(r.token.refreshToken, 'auth_code grant returns a refresh token');
+      const rv = verifyRefreshToken(r.token.refreshToken!, env0);
+      assert.equal(rv.ok, true);
+      if (rv.ok) assert.equal(rv.clientId, clientId);
+    }
+  });
+
+  it('omits the refresh token when refresh is disabled', () => {
+    const { store, code, verifier, clientId } = setup();
+    const r = grantAuthorizationCode(
+      {
+        grantType: 'authorization_code',
+        code,
+        clientId,
+        redirectUri: REDIRECT,
+        codeVerifier: verifier,
+      },
+      { ...env0, refreshEnabled: false },
+      store,
+    );
+    assert.equal(r.ok, true);
+    if (r.ok) assert.equal(r.token.refreshToken, undefined);
   });
 
   it('rejects mismatched code_verifier', () => {
@@ -271,5 +303,153 @@ describe('grantAuthorizationCode', () => {
     );
     assert.equal(r.ok, false);
     if (!r.ok) assert.equal(r.error, 'unsupported_grant_type');
+  });
+});
+
+describe('issueRefreshToken / verifyRefreshToken', () => {
+  it('issues a verifiable, client-bound refresh token', () => {
+    const e = env();
+    const rt = issueRefreshToken(e, 'client-xyz');
+    const r = verifyRefreshToken(rt, e);
+    assert.equal(r.ok, true);
+    if (r.ok) assert.equal(r.clientId, 'client-xyz');
+  });
+
+  it('rejects a refresh token signed with a different secret', () => {
+    const rt = issueRefreshToken(env({ tokenSecret: 'one' }), 'c');
+    const r = verifyRefreshToken(rt, env({ tokenSecret: 'two' }));
+    assert.deepEqual(r, { ok: false, reason: 'bad_signature' });
+  });
+
+  it('rejects a tampered refresh payload', () => {
+    const e = env();
+    const rt = issueRefreshToken(e, 'c');
+    const dot = rt.indexOf('.');
+    const flipped = rt.slice(0, dot - 1) + (rt[dot - 1] === 'A' ? 'B' : 'A') + rt.slice(dot);
+    const r = verifyRefreshToken(flipped, e);
+    assert.equal(r.ok, false);
+  });
+
+  it('rejects an expired refresh token', () => {
+    const e = env({ refreshTtlSeconds: 10 });
+    const issuedAt = 1_000_000_000_000;
+    const rt = issueRefreshToken(e, 'c', issuedAt);
+    const r = verifyRefreshToken(rt, e, issuedAt + 20_000);
+    assert.deepEqual(r, { ok: false, reason: 'expired' });
+  });
+
+  it('caps the sliding expiry at the absolute max', () => {
+    // refreshTtl (100) would exceed the inherited cap; exp should clamp to it.
+    const e = env({ refreshTtlSeconds: 100 });
+    const now = 1_000_000_000_000;
+    const capAt = Math.floor(now / 1000) + 30; // cap 30s out
+    const rt = issueRefreshToken(e, 'c', now, capAt);
+    // valid just before the cap...
+    assert.equal(verifyRefreshToken(rt, e, now + 29_000).ok, true);
+    // ...expired at/after the cap, despite the 100s TTL.
+    assert.deepEqual(verifyRefreshToken(rt, e, now + 31_000), {
+      ok: false,
+      reason: 'expired',
+    });
+  });
+
+  it('does not accept an access token as a refresh token (and vice versa)', () => {
+    const e = env();
+    const access = issueToken(e).accessToken;
+    assert.equal(verifyRefreshToken(access, e).ok, false);
+    const refresh = issueRefreshToken(e, 'c');
+    assert.equal(verifyToken(refresh, e).ok, false);
+  });
+});
+
+describe('grantRefreshToken', () => {
+  it('exchanges a refresh token for a new access token + rotated refresh token', () => {
+    const e = env();
+    const rt = issueRefreshToken(e, 'client-1');
+    const r = grantRefreshToken(
+      { grantType: 'refresh_token', refreshToken: rt, clientId: 'client-1' },
+      e,
+    );
+    assert.equal(r.ok, true);
+    if (r.ok) {
+      assert.ok(r.token.accessToken);
+      assert.equal(verifyToken(r.token.accessToken, e).ok, true);
+      assert.ok(r.token.refreshToken, 'rotates the refresh token');
+      assert.notEqual(r.token.refreshToken, rt);
+      assert.equal(verifyRefreshToken(r.token.refreshToken!, e).ok, true);
+    }
+  });
+
+  it('keeps working after a server restart (no stored client needed)', () => {
+    // Simulate restart: a brand-new env with the SAME signing secret, but no
+    // shared auth store / client registry.
+    const issuing = env();
+    const rt = issueRefreshToken(issuing, 'client-1');
+    const afterRestart = env({ tokenSecret: issuing.tokenSecret });
+    const r = grantRefreshToken(
+      { grantType: 'refresh_token', refreshToken: rt, clientId: 'client-1' },
+      afterRestart,
+    );
+    assert.equal(r.ok, true);
+  });
+
+  it('rejects a client_id that does not match the token binding', () => {
+    const e = env();
+    const rt = issueRefreshToken(e, 'client-1');
+    const r = grantRefreshToken(
+      { grantType: 'refresh_token', refreshToken: rt, clientId: 'attacker' },
+      e,
+    );
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.equal(r.error, 'invalid_grant');
+  });
+
+  it('rejects when refresh is disabled', () => {
+    const e = env({ refreshEnabled: false });
+    const rt = issueRefreshToken(env(), 'client-1');
+    const r = grantRefreshToken(
+      { grantType: 'refresh_token', refreshToken: rt, clientId: 'client-1' },
+      e,
+    );
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.equal(r.error, 'unsupported_grant_type');
+  });
+
+  it('rejects the wrong grant_type', () => {
+    const e = env();
+    const rt = issueRefreshToken(e, 'client-1');
+    const r = grantRefreshToken(
+      { grantType: 'authorization_code', refreshToken: rt, clientId: 'client-1' },
+      e,
+    );
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.equal(r.error, 'unsupported_grant_type');
+  });
+
+  it('rejects a missing refresh token', () => {
+    const e = env();
+    const r = grantRefreshToken(
+      { grantType: 'refresh_token', refreshToken: '', clientId: 'client-1' },
+      e,
+    );
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.equal(r.error, 'invalid_request');
+  });
+
+  it('rotated refresh token inherits the original absolute cap', () => {
+    const e = env({ refreshTtlSeconds: 100 });
+    const now = 1_000_000_000_000;
+    const capAt = Math.floor(now / 1000) + 50;
+    const rt = issueRefreshToken(e, 'c', now, capAt);
+    const r = grantRefreshToken(
+      { grantType: 'refresh_token', refreshToken: rt, clientId: 'c' },
+      e,
+      now + 10_000,
+    );
+    assert.equal(r.ok, true);
+    if (r.ok) {
+      // The rotated token must still expire at the original cap, not 100s later.
+      assert.equal(verifyRefreshToken(r.token.refreshToken!, e, now + 51_000).ok, false);
+    }
   });
 });

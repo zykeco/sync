@@ -18,6 +18,9 @@ export interface TestEnvOverrides {
   mcpClientId?: string;
   mcpTokenSecret?: string;
   mcpTokenTtlSeconds?: number;
+  mcpRefreshEnabled?: boolean;
+  mcpRefreshTtlSeconds?: number;
+  mcpRefreshMaxTtlSeconds?: number;
   readSecret?: string;
   writeSecret?: string;
   publicUrl?: string | null;
@@ -42,6 +45,9 @@ export function makeEnv(overrides: TestEnvOverrides = {}): Env {
             clientId: overrides.mcpClientId ?? 'test-client',
             tokenSecret: overrides.mcpTokenSecret ?? 'token-signing-secret',
             tokenTtlSeconds: overrides.mcpTokenTtlSeconds ?? 3600,
+            refreshEnabled: overrides.mcpRefreshEnabled ?? true,
+            refreshTtlSeconds: overrides.mcpRefreshTtlSeconds ?? 2592000,
+            refreshMaxTtlSeconds: overrides.mcpRefreshMaxTtlSeconds ?? 7776000,
           },
   };
 }

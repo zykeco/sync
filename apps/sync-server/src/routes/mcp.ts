@@ -5,7 +5,12 @@ import { Hono } from 'hono';
 import type { Env, McpEnv } from '../env.js';
 import { createAuthStore, type AuthStore, type RegisteredClient } from '../mcp/auth-store.js';
 import { renderConsent } from '../mcp/consent.js';
-import { grantAuthorizationCode, grantClientCredentials, verifyToken } from '../mcp/oauth.js';
+import {
+  grantAuthorizationCode,
+  grantClientCredentials,
+  grantRefreshToken,
+  verifyToken,
+} from '../mcp/oauth.js';
 import { createMcpServer, type McpServer } from '../mcp/server.js';
 import { buildTools } from '../mcp/tools.js';
 import { createTimezoneResolver } from '../mcp/timezones.js';
@@ -49,13 +54,15 @@ function issuerFrom(req: RequestLike, publicUrl: string | null): string {
   return `${proto}://${host}`;
 }
 
-function authMetadata(issuer: string): Record<string, unknown> {
+function authMetadata(issuer: string, refreshEnabled: boolean): Record<string, unknown> {
+  const grantTypes = ['authorization_code', 'client_credentials'];
+  if (refreshEnabled) grantTypes.push('refresh_token');
   return {
     issuer,
     authorization_endpoint: `${issuer}/mcp/authorize`,
     token_endpoint: `${issuer}/mcp/oauth/token`,
     registration_endpoint: `${issuer}/mcp/register`,
-    grant_types_supported: ['authorization_code', 'client_credentials'],
+    grant_types_supported: grantTypes,
     response_types_supported: ['code'],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
@@ -94,7 +101,7 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
   // Kept under `/mcp/oauth/...` for backward compat with older clients.
   app.get('/oauth/.well-known/oauth-authorization-server', (c) => {
     addCorsHeaders(c);
-    return c.json(authMetadata(issuerFrom(c.req, env.publicUrl)));
+    return c.json(authMetadata(issuerFrom(c.req, env.publicUrl), mcp.refreshEnabled));
   });
 
   // --- Dynamic Client Registration (RFC 7591) ------------------------------
@@ -135,7 +142,9 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
         client_id_issued_at: Math.floor(client.createdAt / 1000),
         redirect_uris: client.redirectUris,
         ...(client.clientName ? { client_name: client.clientName } : {}),
-        grant_types: ['authorization_code'],
+        grant_types: mcp.refreshEnabled
+          ? ['authorization_code', 'refresh_token']
+          : ['authorization_code'],
         response_types: ['code'],
         token_endpoint_auth_method: 'none',
       },
@@ -283,6 +292,33 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
         access_token: result.token.accessToken,
         token_type: 'Bearer',
         expires_in: result.token.expiresIn,
+        ...(result.token.refreshToken ? { refresh_token: result.token.refreshToken } : {}),
+      });
+    }
+
+    if (grantType === 'refresh_token') {
+      const result = grantRefreshToken(
+        {
+          grantType,
+          refreshToken: params.get('refresh_token') ?? '',
+          clientId: params.get('client_id') ?? '',
+        },
+        mcp,
+      );
+      if (!result.ok) {
+        return c.json(
+          {
+            error: result.error,
+            ...(result.description ? { error_description: result.description } : {}),
+          },
+          result.status as 400 | 401,
+        );
+      }
+      return c.json({
+        access_token: result.token.accessToken,
+        token_type: 'Bearer',
+        expires_in: result.token.expiresIn,
+        ...(result.token.refreshToken ? { refresh_token: result.token.refreshToken } : {}),
       });
     }
 
@@ -401,7 +437,7 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
 
   discovery.get('/.well-known/oauth-authorization-server', (c) => {
     addCorsHeaders(c);
-    return c.json(authMetadata(issuerFrom(c.req, env.publicUrl)));
+    return c.json(authMetadata(issuerFrom(c.req, env.publicUrl), mcp.refreshEnabled));
   });
   discovery.get('/.well-known/oauth-protected-resource', (c) => {
     addCorsHeaders(c);

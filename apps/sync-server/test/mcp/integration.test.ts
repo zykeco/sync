@@ -240,7 +240,11 @@ describe('MCP HTTP integration', () => {
     assert.equal(res.status, 200);
     const body = (await res.json()) as Record<string, unknown>;
     assert.equal(body.token_endpoint, `${ctx.url}/mcp/oauth/token`);
-    assert.deepEqual(body.grant_types_supported, ['authorization_code', 'client_credentials']);
+    assert.deepEqual(body.grant_types_supported, [
+      'authorization_code',
+      'client_credentials',
+      'refresh_token',
+    ]);
   });
 
   it('serves OAuth metadata at root .well-known', async () => {

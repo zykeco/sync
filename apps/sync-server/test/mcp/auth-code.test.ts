@@ -74,7 +74,7 @@ describe('MCP authorization_code + PKCE flow', () => {
     assert.equal(r.status, 201);
     assert.match(r.body.client_id as string, /^mcp_[A-Za-z0-9_-]+$/);
     assert.equal(r.body.token_endpoint_auth_method, 'none');
-    assert.deepEqual(r.body.grant_types, ['authorization_code']);
+    assert.deepEqual(r.body.grant_types, ['authorization_code', 'refresh_token']);
   });
 
   it('full happy-path: register → authorize → token → MCP call', async () => {
@@ -111,11 +111,86 @@ describe('MCP authorization_code + PKCE flow', () => {
     assert.equal(tok.status, 200);
     assert.match(tok.body.access_token as string, /^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/);
     assert.equal(tok.body.token_type, 'Bearer');
+    assert.match(tok.body.refresh_token as string, /^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/);
 
     // Use the token against the MCP endpoint.
     const initRes = await callMcp(ctx.url, tok.body.access_token as string, 'initialize');
     assert.equal(initRes.status, 200);
     assert.ok((initRes.body.result as Record<string, unknown>).protocolVersion);
+  });
+
+  it('refresh_token grant: renews access without re-consent and rotates the refresh token', async () => {
+    const reg = await registerClient(ctx.url, [REDIRECT], 'Refresh Path');
+    const clientId = reg.body.client_id as string;
+    const { verifier, challenge } = makePkce();
+
+    const consentRes = await submitConsent(ctx.url, {
+      client_id: clientId,
+      redirect_uri: REDIRECT,
+      response_type: 'code',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      state: '',
+      password: ctx.env.readSecret,
+    });
+    const code = new URL(consentRes.headers.get('location') ?? '').searchParams.get('code')!;
+
+    const tok = await exchangeCode(ctx.url, {
+      grant_type: 'authorization_code',
+      code,
+      client_id: clientId,
+      redirect_uri: REDIRECT,
+      code_verifier: verifier,
+    });
+    const refreshToken = tok.body.refresh_token as string;
+    assert.ok(refreshToken);
+
+    // Exchange the refresh token for a fresh access token.
+    const refreshed = await exchangeCode(ctx.url, {
+      grant_type: 'refresh_token',
+      client_id: clientId,
+      refresh_token: refreshToken,
+    });
+    assert.equal(refreshed.status, 200);
+    assert.match(refreshed.body.access_token as string, /^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/);
+    // Rotation: a new refresh token is returned and differs from the old one.
+    assert.ok(refreshed.body.refresh_token);
+    assert.notEqual(refreshed.body.refresh_token, refreshToken);
+
+    // The freshly minted access token works against the MCP endpoint.
+    const initRes = await callMcp(ctx.url, refreshed.body.access_token as string, 'initialize');
+    assert.equal(initRes.status, 200);
+  });
+
+  it('refresh_token grant rejects a client_id that does not own the token', async () => {
+    const reg = await registerClient(ctx.url, [REDIRECT], 'Refresh Mismatch');
+    const clientId = reg.body.client_id as string;
+    const { verifier, challenge } = makePkce();
+    const consentRes = await submitConsent(ctx.url, {
+      client_id: clientId,
+      redirect_uri: REDIRECT,
+      response_type: 'code',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      state: '',
+      password: ctx.env.readSecret,
+    });
+    const code = new URL(consentRes.headers.get('location') ?? '').searchParams.get('code')!;
+    const tok = await exchangeCode(ctx.url, {
+      grant_type: 'authorization_code',
+      code,
+      client_id: clientId,
+      redirect_uri: REDIRECT,
+      code_verifier: verifier,
+    });
+
+    const bad = await exchangeCode(ctx.url, {
+      grant_type: 'refresh_token',
+      client_id: 'mcp_someone_else',
+      refresh_token: tok.body.refresh_token as string,
+    });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.error, 'invalid_grant');
   });
 
   it('rejects authorize for unknown client_id', async () => {

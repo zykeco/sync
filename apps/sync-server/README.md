@@ -112,12 +112,15 @@ The server ships an [MCP](https://modelcontextprotocol.io) endpoint at `POST /mc
 
 ### Required env vars
 
-| Var                     | Default | Purpose                                                                                            |
-| ----------------------- | ------- | -------------------------------------------------------------------------------------------------- |
-| `MCP_ENABLED`           | `true`  | Set `false` to disable the `/mcp` mount entirely.                                                  |
-| `MCP_CLIENT_ID`         | _req._  | Bootstrap client ID for the headless `client_credentials` grant. Public — pick anything memorable. |
-| `MCP_TOKEN_SECRET`      | _req._  | HMAC key for signing bearer tokens. ≥ 32 random bytes. Treat as a secret.                          |
-| `MCP_TOKEN_TTL_SECONDS` | `3600`  | Bearer token lifetime.                                                                             |
+| Var                           | Default   | Purpose                                                                                            |
+| ----------------------------- | --------- | -------------------------------------------------------------------------------------------------- |
+| `MCP_ENABLED`                 | `true`    | Set `false` to disable the `/mcp` mount entirely.                                                  |
+| `MCP_CLIENT_ID`               | _req._    | Bootstrap client ID for the headless `client_credentials` grant. Public — pick anything memorable. |
+| `MCP_TOKEN_SECRET`            | _req._    | HMAC key for signing bearer tokens. ≥ 32 random bytes. Treat as a secret.                          |
+| `MCP_TOKEN_TTL_SECONDS`       | `3600`    | Bearer (access) token lifetime.                                                                    |
+| `MCP_REFRESH_ENABLED`         | `true`    | Issue refresh tokens on the auth-code grant so clients renew without re-login. `false` to disable. |
+| `MCP_REFRESH_TTL_SECONDS`     | `2592000` | Sliding refresh-token lifetime (30 d). Each refresh re-issues with a fresh window.                 |
+| `MCP_REFRESH_MAX_TTL_SECONDS` | `7776000` | Absolute cap on a refresh chain from first issue (90 d). After this, re-auth is required.          |
 
 ### HTTPS requirement & `PUBLIC_URL`
 
@@ -133,15 +136,15 @@ When `PUBLIC_URL` is set, it always wins. Without it, the server falls back to `
 
 ### Endpoints
 
-| Method | Path                                      | Purpose                                                 |
-| ------ | ----------------------------------------- | ------------------------------------------------------- |
-| GET    | `/.well-known/oauth-authorization-server` | RFC 8414 metadata (root-level, what MCP clients probe). |
-| GET    | `/.well-known/oauth-protected-resource`   | RFC 9728 resource metadata pointing back to the AS.     |
-| POST   | `/mcp/register`                           | Dynamic Client Registration (RFC 7591).                 |
-| GET    | `/mcp/authorize`                          | Consent screen (PKCE flow).                             |
-| POST   | `/mcp/authorize`                          | Consent form submit — issues an authorization code.     |
-| POST   | `/mcp/oauth/token`                        | Token endpoint (both grants).                           |
-| POST   | `/mcp`                                    | MCP JSON-RPC. Requires `Authorization: Bearer <token>`. |
+| Method | Path                                      | Purpose                                                                       |
+| ------ | ----------------------------------------- | ----------------------------------------------------------------------------- |
+| GET    | `/.well-known/oauth-authorization-server` | RFC 8414 metadata (root-level, what MCP clients probe).                       |
+| GET    | `/.well-known/oauth-protected-resource`   | RFC 9728 resource metadata pointing back to the AS.                           |
+| POST   | `/mcp/register`                           | Dynamic Client Registration (RFC 7591).                                       |
+| GET    | `/mcp/authorize`                          | Consent screen (PKCE flow).                                                   |
+| POST   | `/mcp/authorize`                          | Consent form submit — issues an authorization code.                           |
+| POST   | `/mcp/oauth/token`                        | Token endpoint (`authorization_code`, `client_credentials`, `refresh_token`). |
+| POST   | `/mcp`                                    | MCP JSON-RPC. Requires `Authorization: Bearer <token>`.                       |
 
 ### Connecting Claude.ai (web or desktop) as a custom connector
 
@@ -168,8 +171,9 @@ That means it's hitting the host root instead of the discovered path. Two causes
 
 #### Token / client lifetime
 
-- Bearer tokens expire after `MCP_TOKEN_TTL_SECONDS` (default 1 h). Claude.ai re-runs the consent flow when expired.
-- DCR client registrations are **in-memory** — they don't survive a server restart. If you restart the server, remove the connector in Claude.ai and re-add it; takes ten seconds.
+- Bearer (access) tokens expire after `MCP_TOKEN_TTL_SECONDS` (default 1 h).
+- When `MCP_REFRESH_ENABLED` is on (default), the auth-code grant also returns a **refresh token**. Clients (claude.ai, Claude Code) silently exchange it for a new access token via `grant_type=refresh_token`, so you no longer re-run the consent flow every time the access token expires. Refresh tokens are stateless and signed: they keep working across server restarts and slide forward on each use, up to the `MCP_REFRESH_MAX_TTL_SECONDS` cap. Because they are stateless, individual refresh tokens **cannot be revoked** before expiry — rotate `MCP_TOKEN_SECRET` to invalidate all of them at once.
+- DCR client registrations are **in-memory** — they don't survive a server restart. Refresh tokens do (the client binding is in the signature), so a restart no longer forces a re-login; only brand-new connections need DCR to re-run, which claude.ai does automatically.
 
 ### Connecting from headless agents (`client_credentials`)
 
@@ -186,6 +190,20 @@ curl -X POST https://YOUR_HOST/mcp \
   -H "content-type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
+
+The `authorization_code` grant additionally returns a `refresh_token`. To renew
+an access token without re-running the consent flow:
+
+```bash
+curl -X POST https://YOUR_HOST/mcp/oauth/token \
+  -d grant_type=refresh_token \
+  -d client_id=$CLIENT_ID \
+  -d refresh_token=$REFRESH_TOKEN
+# -> { access_token, token_type, expires_in, refresh_token }  (refresh_token is rotated)
+```
+
+(The headless `client_credentials` grant does **not** return a refresh token — it
+just re-requests with the static secret.)
 
 ## Data model
 

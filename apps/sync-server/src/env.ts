@@ -20,6 +20,16 @@ export interface McpEnv {
   clientId: string;
   tokenSecret: string;
   tokenTtlSeconds: number;
+  /** Whether to issue refresh tokens on the authorization_code grant. */
+  refreshEnabled: boolean;
+  /** Lifetime of a freshly issued (or rotated) refresh token, in seconds. */
+  refreshTtlSeconds: number;
+  /**
+   * Absolute cap on a refresh-token chain, in seconds from first issue. Once a
+   * refresh token's chain is older than this, rotation stops extending it and
+   * the user must re-authenticate. Prevents an indefinitely sliding session.
+   */
+  refreshMaxTtlSeconds: number;
 }
 
 export function loadEnv(): Env {
@@ -36,6 +46,9 @@ export function loadEnv(): Env {
         clientId: required('MCP_CLIENT_ID'),
         tokenSecret: required('MCP_TOKEN_SECRET'),
         tokenTtlSeconds: Number(process.env.MCP_TOKEN_TTL_SECONDS ?? 3600),
+        refreshEnabled: (process.env.MCP_REFRESH_ENABLED ?? 'true').toLowerCase() !== 'false',
+        refreshTtlSeconds: Number(process.env.MCP_REFRESH_TTL_SECONDS ?? 2592000), // 30d
+        refreshMaxTtlSeconds: Number(process.env.MCP_REFRESH_MAX_TTL_SECONDS ?? 7776000), // 90d
       }
     : null;
 
