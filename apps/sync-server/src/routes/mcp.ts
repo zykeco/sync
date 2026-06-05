@@ -267,6 +267,20 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
 
     const grantType = params.get('grant_type') ?? '';
 
+    // RFC 6749 §2.3.1: client credentials may also be supplied via HTTP Basic.
+    // Parse once up front so every grant branch can see the client_id.
+    let basicClientId = '';
+    let basicClientSecret = '';
+    const basic = c.req.header('authorization');
+    if (basic?.toLowerCase().startsWith('basic ')) {
+      const decoded = Buffer.from(basic.slice(6), 'base64').toString('utf8');
+      const sep = decoded.indexOf(':');
+      if (sep > 0) {
+        basicClientId = decoded.slice(0, sep);
+        basicClientSecret = decoded.slice(sep + 1);
+      }
+    }
+
     if (grantType === 'authorization_code') {
       const result = grantAuthorizationCode(
         {
@@ -301,7 +315,7 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
         {
           grantType,
           refreshToken: params.get('refresh_token') ?? '',
-          clientId: params.get('client_id') ?? '',
+          clientId: params.get('client_id') || basicClientId,
         },
         mcp,
       );
@@ -322,18 +336,8 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
       });
     }
 
-    // RFC 6749 §2.3.1: client credentials may also be supplied via Basic auth.
-    let clientId = params.get('client_id') ?? '';
-    let clientSecret = params.get('client_secret') ?? '';
-    const basic = c.req.header('authorization');
-    if (basic?.toLowerCase().startsWith('basic ')) {
-      const decoded = Buffer.from(basic.slice(6), 'base64').toString('utf8');
-      const sep = decoded.indexOf(':');
-      if (sep > 0) {
-        if (!clientId) clientId = decoded.slice(0, sep);
-        if (!clientSecret) clientSecret = decoded.slice(sep + 1);
-      }
-    }
+    const clientId = params.get('client_id') || basicClientId;
+    const clientSecret = params.get('client_secret') || basicClientSecret;
 
     const result = grantClientCredentials(
       { clientId, clientSecret, grantType },

@@ -22,11 +22,11 @@ export interface McpEnv {
   tokenTtlSeconds: number;
   /** Whether to issue refresh tokens on the authorization_code grant. */
   refreshEnabled: boolean;
-  /** Lifetime of a freshly issued (or rotated) refresh token, in seconds. */
+  /** Lifetime of a freshly issued (or re-issued) refresh token, in seconds. */
   refreshTtlSeconds: number;
   /**
    * Absolute cap on a refresh-token chain, in seconds from first issue. Once a
-   * refresh token's chain is older than this, rotation stops extending it and
+   * refresh token's chain is older than this, re-issue stops extending it and
    * the user must re-authenticate. Prevents an indefinitely sliding session.
    */
   refreshMaxTtlSeconds: number;
@@ -41,18 +41,42 @@ export function loadEnv(): Env {
   const publicUrl = process.env.PUBLIC_URL ? normalizePublicUrl(process.env.PUBLIC_URL) : null;
 
   const mcpEnabled = (process.env.MCP_ENABLED ?? 'true').toLowerCase() !== 'false';
-  const mcp = mcpEnabled
-    ? {
-        clientId: required('MCP_CLIENT_ID'),
-        tokenSecret: required('MCP_TOKEN_SECRET'),
-        tokenTtlSeconds: Number(process.env.MCP_TOKEN_TTL_SECONDS ?? 3600),
-        refreshEnabled: (process.env.MCP_REFRESH_ENABLED ?? 'true').toLowerCase() !== 'false',
-        refreshTtlSeconds: Number(process.env.MCP_REFRESH_TTL_SECONDS ?? 2592000), // 30d
-        refreshMaxTtlSeconds: Number(process.env.MCP_REFRESH_MAX_TTL_SECONDS ?? 7776000), // 90d
-      }
-    : null;
+  let mcp: McpEnv | null = null;
+  if (mcpEnabled) {
+    const refreshTtlSeconds = positiveIntEnv('MCP_REFRESH_TTL_SECONDS', 2592000); // 30d
+    const refreshMaxTtlSeconds = positiveIntEnv('MCP_REFRESH_MAX_TTL_SECONDS', 7776000); // 90d
+    if (refreshMaxTtlSeconds < refreshTtlSeconds) {
+      throw new Error(
+        `MCP_REFRESH_MAX_TTL_SECONDS (${refreshMaxTtlSeconds}) must be >= MCP_REFRESH_TTL_SECONDS (${refreshTtlSeconds})`,
+      );
+    }
+    mcp = {
+      clientId: required('MCP_CLIENT_ID'),
+      tokenSecret: required('MCP_TOKEN_SECRET'),
+      tokenTtlSeconds: positiveIntEnv('MCP_TOKEN_TTL_SECONDS', 3600),
+      refreshEnabled: (process.env.MCP_REFRESH_ENABLED ?? 'true').toLowerCase() !== 'false',
+      refreshTtlSeconds,
+      refreshMaxTtlSeconds,
+    };
+  }
 
   return { port, databaseUrl, readSecret, writeSecret, publicUrl, mcp };
+}
+
+/**
+ * Parse an env var as a positive (>= 1) integer number of seconds, falling back
+ * to `def` when unset. Throws on non-numeric, non-finite, non-integer, zero, or
+ * negative values so a typo'd TTL fails loudly at startup rather than silently
+ * minting unusable tokens.
+ */
+function positiveIntEnv(name: string, def: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return def;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`${name} must be a positive integer (got: ${raw})`);
+  }
+  return n;
 }
 
 function normalizePublicUrl(raw: string): string {

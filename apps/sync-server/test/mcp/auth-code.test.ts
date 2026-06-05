@@ -119,7 +119,7 @@ describe('MCP authorization_code + PKCE flow', () => {
     assert.ok((initRes.body.result as Record<string, unknown>).protocolVersion);
   });
 
-  it('refresh_token grant: renews access without re-consent and rotates the refresh token', async () => {
+  it('refresh_token grant: renews access without re-consent and re-issues the refresh token', async () => {
     const reg = await registerClient(ctx.url, [REDIRECT], 'Refresh Path');
     const clientId = reg.body.client_id as string;
     const { verifier, challenge } = makePkce();
@@ -153,7 +153,7 @@ describe('MCP authorization_code + PKCE flow', () => {
     });
     assert.equal(refreshed.status, 200);
     assert.match(refreshed.body.access_token as string, /^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/);
-    // Rotation: a new refresh token is returned and differs from the old one.
+    // Re-issuance: a new refresh token is returned and differs from the old one.
     assert.ok(refreshed.body.refresh_token);
     assert.notEqual(refreshed.body.refresh_token, refreshToken);
 

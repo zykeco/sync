@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { describe, it } from 'node:test';
 
 import { createAuthStore } from '../../src/mcp/auth-store.js';
@@ -13,6 +14,18 @@ import {
   verifyRefreshToken,
   verifyToken,
 } from '../../src/mcp/oauth.js';
+
+/**
+ * Build a refresh-token-shaped string (`b64url(JSON).hmacHex`) with an arbitrary
+ * payload, signed with `secret`. Used to forge signature-valid but
+ * contract-invalid payloads (wrong version, empty jti, …) that real issuance
+ * would never produce.
+ */
+function signForeignRefreshPayload(payload: Record<string, unknown>, secret: string): string {
+  const b64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = createHmac('sha256', secret).update(Buffer.from(b64)).digest('hex');
+  return `${b64}.${sig}`;
+}
 
 function env(overrides: Partial<McpEnv> = {}): McpEnv {
   return {
@@ -363,7 +376,7 @@ describe('issueRefreshToken / verifyRefreshToken', () => {
 });
 
 describe('grantRefreshToken', () => {
-  it('exchanges a refresh token for a new access token + rotated refresh token', () => {
+  it('exchanges a refresh token for a new access token + re-issued refresh token', () => {
     const e = env();
     const rt = issueRefreshToken(e, 'client-1');
     const r = grantRefreshToken(
@@ -374,10 +387,30 @@ describe('grantRefreshToken', () => {
     if (r.ok) {
       assert.ok(r.token.accessToken);
       assert.equal(verifyToken(r.token.accessToken, e).ok, true);
-      assert.ok(r.token.refreshToken, 'rotates the refresh token');
+      assert.ok(r.token.refreshToken, 're-issues a refresh token');
       assert.notEqual(r.token.refreshToken, rt);
       assert.equal(verifyRefreshToken(r.token.refreshToken!, e).ok, true);
     }
+  });
+
+  it('DESIGN: the presented refresh token stays valid after re-issue (stateless, no reuse-detection)', () => {
+    // This documents the deliberate stateless tradeoff: re-issue is NOT
+    // reuse-detected rotation, so the old token can still be replayed until its
+    // own exp. If we ever add jti persistence, this test should flip to assert
+    // the old token is rejected.
+    const e = env();
+    const rt = issueRefreshToken(e, 'client-1');
+    const first = grantRefreshToken(
+      { grantType: 'refresh_token', refreshToken: rt, clientId: 'client-1' },
+      e,
+    );
+    assert.equal(first.ok, true);
+    // Replay the ORIGINAL token again — still accepted by design.
+    const replay = grantRefreshToken(
+      { grantType: 'refresh_token', refreshToken: rt, clientId: 'client-1' },
+      e,
+    );
+    assert.equal(replay.ok, true);
   });
 
   it('keeps working after a server restart (no stored client needed)', () => {
@@ -436,7 +469,7 @@ describe('grantRefreshToken', () => {
     if (!r.ok) assert.equal(r.error, 'invalid_request');
   });
 
-  it('rotated refresh token inherits the original absolute cap', () => {
+  it('re-issued refresh token inherits the original absolute cap', () => {
     const e = env({ refreshTtlSeconds: 100 });
     const now = 1_000_000_000_000;
     const capAt = Math.floor(now / 1000) + 50;
@@ -448,8 +481,28 @@ describe('grantRefreshToken', () => {
     );
     assert.equal(r.ok, true);
     if (r.ok) {
-      // The rotated token must still expire at the original cap, not 100s later.
+      // The re-issued token must still expire at the original cap, not 100s later.
       assert.equal(verifyRefreshToken(r.token.refreshToken!, e, now + 51_000).ok, false);
     }
+  });
+
+  it('rejects a refresh token with an unknown version', () => {
+    // A v:2 payload signed with the right key must still be rejected so the
+    // payload contract can evolve without silently accepting old/new shapes.
+    const e = env();
+    const forged = signForeignRefreshPayload(
+      { v: 2, typ: 'refresh', cid: 'c', jti: 'x', exp: 9_999_999_999, max: 9_999_999_999 },
+      e.tokenSecret,
+    );
+    assert.deepEqual(verifyRefreshToken(forged, e), { ok: false, reason: 'malformed' });
+  });
+
+  it('rejects a refresh token with an empty jti', () => {
+    const e = env();
+    const forged = signForeignRefreshPayload(
+      { v: 1, typ: 'refresh', cid: 'c', jti: '', exp: 9_999_999_999, max: 9_999_999_999 },
+      e.tokenSecret,
+    );
+    assert.deepEqual(verifyRefreshToken(forged, e), { ok: false, reason: 'malformed' });
   });
 });

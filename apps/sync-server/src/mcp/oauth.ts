@@ -107,8 +107,12 @@ interface RefreshPayload {
  * the signature — not in server state — the token keeps working across server
  * restarts (the in-memory client registry being lost does not matter).
  *
- * `absoluteMaxAt` (unix seconds) caps the chain on rotation; omit it on first
+ * `absoluteMaxAt` (unix seconds) caps the chain on re-issue; omit it on first
  * issue to start a fresh `refreshMaxTtlSeconds` window.
+ *
+ * NOTE: these tokens are stateless, so re-issue is NOT reuse-detected
+ * rotation — a previously issued refresh token remains valid until its own
+ * `exp`. See `grantRefreshToken`.
  */
 export function issueRefreshToken(
   env: McpEnv,
@@ -160,8 +164,12 @@ export function verifyRefreshToken(
   }
 
   if (payload.typ !== 'refresh') return { ok: false, reason: 'wrong_type' };
+  if (payload.v !== 1) return { ok: false, reason: 'malformed' };
   if (
     typeof payload.cid !== 'string' ||
+    payload.cid.length === 0 ||
+    typeof payload.jti !== 'string' ||
+    payload.jti.length === 0 ||
     typeof payload.exp !== 'number' ||
     typeof payload.max !== 'number'
   ) {
@@ -306,9 +314,17 @@ export interface RefreshTokenRequest {
 
 /**
  * Validate a refresh_token grant and exchange it for a fresh access token plus
- * a rotated refresh token. Stateless: the refresh token's own signature is the
- * sole credential, and the rotated token inherits the original chain cap
+ * a re-issued refresh token. Stateless: the refresh token's own signature is
+ * the sole credential, and the re-issued token inherits the original chain cap
  * (`absoluteMaxAt`) so a session cannot slide forever.
+ *
+ * SECURITY NOTE: because there is no server-side state, this is sliding
+ * re-issuance, NOT reuse-detected rotation. The presented refresh token is
+ * still valid until its own `exp` after this call, so a leaked refresh token
+ * cannot be individually revoked before then (it can be replayed to mint
+ * parallel chains, all bounded by the same `absoluteMaxAt`). Rotate
+ * `tokenSecret` to invalidate every outstanding token at once. Reuse detection
+ * would require persisting `jti` — out of scope for the stateless design.
  */
 export function grantRefreshToken(
   req: RefreshTokenRequest,

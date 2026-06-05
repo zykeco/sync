@@ -172,7 +172,7 @@ That means it's hitting the host root instead of the discovered path. Two causes
 #### Token / client lifetime
 
 - Bearer (access) tokens expire after `MCP_TOKEN_TTL_SECONDS` (default 1 h).
-- When `MCP_REFRESH_ENABLED` is on (default), the auth-code grant also returns a **refresh token**. Clients (claude.ai, Claude Code) silently exchange it for a new access token via `grant_type=refresh_token`, so you no longer re-run the consent flow every time the access token expires. Refresh tokens are stateless and signed: they keep working across server restarts and slide forward on each use, up to the `MCP_REFRESH_MAX_TTL_SECONDS` cap. Because they are stateless, individual refresh tokens **cannot be revoked** before expiry — rotate `MCP_TOKEN_SECRET` to invalidate all of them at once.
+- When `MCP_REFRESH_ENABLED` is on (default), the auth-code grant also returns a **refresh token**. Clients (claude.ai, Claude Code) silently exchange it for a new access token via `grant_type=refresh_token`, so you no longer re-run the consent flow every time the access token expires. Refresh tokens are stateless and signed: they keep working across server restarts and slide forward on each use, up to the `MCP_REFRESH_MAX_TTL_SECONDS` cap. Because they are stateless, this is sliding re-issuance, **not** reuse-detected rotation: the refresh token you just exchanged stays valid until its own expiry (it is not invalidated by the re-issue), and individual tokens **cannot be revoked** before then — rotate `MCP_TOKEN_SECRET` to invalidate all of them at once.
 - DCR client registrations are **in-memory** — they don't survive a server restart. Refresh tokens do (the client binding is in the signature), so a restart no longer forces a re-login; only brand-new connections need DCR to re-run, which claude.ai does automatically.
 
 ### Connecting from headless agents (`client_credentials`)
@@ -199,7 +199,7 @@ curl -X POST https://YOUR_HOST/mcp/oauth/token \
   -d grant_type=refresh_token \
   -d client_id=$CLIENT_ID \
   -d refresh_token=$REFRESH_TOKEN
-# -> { access_token, token_type, expires_in, refresh_token }  (refresh_token is rotated)
+# -> { access_token, token_type, expires_in, refresh_token }  (a new refresh_token is re-issued)
 ```
 
 (The headless `client_credentials` grant does **not** return a refresh token — it
