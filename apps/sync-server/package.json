@@ -1,6 +1,6 @@
 {
   "name": "@zykeco/sync-server",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Self-hosted Zyke sync server (Hono + Drizzle + libsql). Imports to auto-start; ships a migrate CLI.",
   "license": "AGPL-3.0-or-later",
   "author": "P2LS9K GmbH <office@p2ls9k.com>",
