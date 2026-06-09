@@ -7,11 +7,17 @@ import type { AuthStore } from './auth-store.js';
 export interface TokenIssueResult {
   accessToken: string;
   expiresIn: number;
+  /** Present only when refresh tokens are enabled (authorization_code grant). */
+  refreshToken?: string;
 }
 
 export type TokenVerifyResult =
   | { ok: true; expiresAt: number }
   | { ok: false; reason: 'malformed' | 'bad_signature' | 'expired' };
+
+export type RefreshVerifyResult =
+  | { ok: true; clientId: string; absoluteMaxAt: number }
+  | { ok: false; reason: 'malformed' | 'bad_signature' | 'expired' | 'wrong_type' };
 
 const PAYLOAD_RANDOM_BYTES = 16;
 const PAYLOAD_EXPIRY_BYTES = 8;
@@ -81,6 +87,99 @@ export function verifyToken(
     return { ok: false, reason: 'expired' };
   }
   return { ok: true, expiresAt };
+}
+
+interface RefreshPayload {
+  v: 1;
+  typ: 'refresh';
+  cid: string;
+  jti: string;
+  exp: number;
+  max: number;
+}
+
+/**
+ * Issue a stateless, HMAC-signed refresh token.
+ *
+ * Token layout: `${b64url(JSON(payload))}.${hex(hmac_sha256(b64url, secret))}`
+ * where the payload binds the issuing `client_id` (`cid`), a sliding expiry
+ * (`exp`) and the absolute chain cap (`max`). Because the binding is carried in
+ * the signature — not in server state — the token keeps working across server
+ * restarts (the in-memory client registry being lost does not matter).
+ *
+ * `absoluteMaxAt` (unix seconds) caps the chain on re-issue; omit it on first
+ * issue to start a fresh `refreshMaxTtlSeconds` window.
+ *
+ * NOTE: these tokens are stateless, so re-issue is NOT reuse-detected
+ * rotation — a previously issued refresh token remains valid until its own
+ * `exp`. See `grantRefreshToken`.
+ */
+export function issueRefreshToken(
+  env: McpEnv,
+  clientId: string,
+  nowMs: number = Date.now(),
+  absoluteMaxAt?: number,
+): string {
+  const nowSec = Math.floor(nowMs / 1000);
+  const max = absoluteMaxAt ?? nowSec + env.refreshMaxTtlSeconds;
+  const exp = Math.min(nowSec + env.refreshTtlSeconds, max);
+  const payload: RefreshPayload = {
+    v: 1,
+    typ: 'refresh',
+    cid: clientId,
+    jti: randomBytes(12).toString('base64url'),
+    exp,
+    max,
+  };
+  const b64 = b64urlEncode(Buffer.from(JSON.stringify(payload)));
+  const sig = sign(Buffer.from(b64), env.tokenSecret);
+  return `${b64}.${sig}`;
+}
+
+export function verifyRefreshToken(
+  token: string,
+  env: McpEnv,
+  nowMs: number = Date.now(),
+): RefreshVerifyResult {
+  const dot = token.indexOf('.');
+  if (dot <= 0) return { ok: false, reason: 'malformed' };
+  const b64 = token.slice(0, dot);
+  const sigHex = token.slice(dot + 1);
+  if (sigHex.length !== SIG_HEX_LEN) return { ok: false, reason: 'malformed' };
+
+  const expectedSigHex = sign(Buffer.from(b64), env.tokenSecret);
+  const a = Buffer.from(sigHex, 'hex');
+  const b = Buffer.from(expectedSigHex, 'hex');
+  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    return { ok: false, reason: 'bad_signature' };
+  }
+
+  const raw = b64urlDecode(b64);
+  if (!raw) return { ok: false, reason: 'malformed' };
+  let payload: Partial<RefreshPayload>;
+  try {
+    payload = JSON.parse(raw.toString('utf8')) as Partial<RefreshPayload>;
+  } catch {
+    return { ok: false, reason: 'malformed' };
+  }
+
+  if (payload.typ !== 'refresh') return { ok: false, reason: 'wrong_type' };
+  if (payload.v !== 1) return { ok: false, reason: 'malformed' };
+  if (
+    typeof payload.cid !== 'string' ||
+    payload.cid.length === 0 ||
+    typeof payload.jti !== 'string' ||
+    payload.jti.length === 0 ||
+    typeof payload.exp !== 'number' ||
+    typeof payload.max !== 'number'
+  ) {
+    return { ok: false, reason: 'malformed' };
+  }
+
+  if (Math.floor(nowMs / 1000) >= payload.exp) {
+    return { ok: false, reason: 'expired' };
+  }
+  return { ok: true, clientId: payload.cid, absoluteMaxAt: payload.max };
 }
 
 export interface ClientCredentialsRequest {
@@ -200,5 +299,62 @@ export function grantAuthorizationCode(
     return { ok: false, status: 400, error: 'invalid_grant', description: 'pkce mismatch' };
   }
 
-  return { ok: true, token: issueToken(env, nowMs) };
+  const token = issueToken(env, nowMs);
+  if (env.refreshEnabled) {
+    token.refreshToken = issueRefreshToken(env, rec.clientId, nowMs);
+  }
+  return { ok: true, token };
+}
+
+export interface RefreshTokenRequest {
+  grantType: string;
+  refreshToken: string;
+  clientId: string;
+}
+
+/**
+ * Validate a refresh_token grant and exchange it for a fresh access token plus
+ * a re-issued refresh token. Stateless: the refresh token's own signature is
+ * the sole credential, and the re-issued token inherits the original chain cap
+ * (`absoluteMaxAt`) so a session cannot slide forever.
+ *
+ * SECURITY NOTE: because there is no server-side state, this is sliding
+ * re-issuance, NOT reuse-detected rotation. The presented refresh token is
+ * still valid until its own `exp` after this call, so a leaked refresh token
+ * cannot be individually revoked before then (it can be replayed to mint
+ * parallel chains, all bounded by the same `absoluteMaxAt`). Rotate
+ * `tokenSecret` to invalidate every outstanding token at once. Reuse detection
+ * would require persisting `jti` — out of scope for the stateless design.
+ */
+export function grantRefreshToken(
+  req: RefreshTokenRequest,
+  env: McpEnv,
+  nowMs: number = Date.now(),
+): GrantResult {
+  if (req.grantType !== 'refresh_token') {
+    return { ok: false, status: 400, error: 'unsupported_grant_type' };
+  }
+  if (!env.refreshEnabled) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'unsupported_grant_type',
+      description: 'refresh tokens are disabled',
+    };
+  }
+  if (!req.refreshToken || !req.clientId) {
+    return { ok: false, status: 400, error: 'invalid_request', description: 'missing parameter' };
+  }
+
+  const v = verifyRefreshToken(req.refreshToken, env, nowMs);
+  if (!v.ok) {
+    return { ok: false, status: 400, error: 'invalid_grant', description: `refresh ${v.reason}` };
+  }
+  if (!timingSafeEqualStr(v.clientId, req.clientId)) {
+    return { ok: false, status: 400, error: 'invalid_grant', description: 'client_id mismatch' };
+  }
+
+  const token = issueToken(env, nowMs);
+  token.refreshToken = issueRefreshToken(env, v.clientId, nowMs, v.absoluteMaxAt);
+  return { ok: true, token };
 }
