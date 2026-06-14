@@ -3,7 +3,7 @@ import type { ActivityWrite } from '@zykeco/sync-protocol';
 import { inArray, sql } from 'drizzle-orm';
 
 import type { Db } from '../db/client.js';
-import { activities } from '../db/schema.js';
+import { activities, activityHeartRate } from '../db/schema.js';
 
 export function createActivitiesStore(db: Db): ActivitiesStore {
   return {
@@ -94,8 +94,19 @@ export function createActivitiesStore(db: Db): ActivitiesStore {
 
     async deleteBatch(ids: readonly number[]): Promise<number[]> {
       if (ids.length === 0) return [];
-      await db.delete(activities).where(inArray(activities.id, [...ids]));
-      return [...ids];
+      const idList = [...ids];
+      // Explicitly delete each activity's HR series alongside the activity.
+      // `activity_heart_rate` has no FK/cascade in the schema, and the mobile
+      // client (by design) can't tombstone those rows individually — their push
+      // cursor is the autoincrement id, which a deletedAt timestamp would poison
+      // — so it hard-deletes them locally and relies on the server to remove the
+      // already-synced copies. Without this they'd be orphaned forever and
+      // reappear on a fresh pull/restore. Batched so both deletes are atomic.
+      await db.batch([
+        db.delete(activityHeartRate).where(inArray(activityHeartRate.activityId, idList)),
+        db.delete(activities).where(inArray(activities.id, idList)),
+      ]);
+      return idList;
     },
 
     async wipeAll(): Promise<number> {
