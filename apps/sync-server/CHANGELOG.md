@@ -1,5 +1,11 @@
 # @zykeco/sync-server
 
+## 0.10.0
+
+### Minor Changes
+
+- [`ccc7c8a`](https://github.com/zykeco/sync/commit/ccc7c8aadee36638900a212834da7d2a162e8e8e) Thanks [@ps73](https://github.com/ps73)! - Cascade `activity_heart_rate` deletion when deleting activities. `deleteBatch` now removes each activity's HR series alongside the activity, so the already-synced per-activity samples are no longer orphaned server-side (there is no FK cascade, and the client can't tombstone HR rows individually).
+
 ## 0.9.0
 
 ### Minor Changes
