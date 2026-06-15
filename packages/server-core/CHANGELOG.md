@@ -1,5 +1,11 @@
 # @zykeco/server-core
 
+## 0.6.1
+
+### Patch Changes
+
+- [`54aaa0a`](https://github.com/zykeco/sync/commit/54aaa0affb407cc0d6510865bab7f8405666e863) Thanks [@ps73](https://github.com/ps73)! - Updated protocol to 0.7.1
+
 ## 0.6.0
 
 ### Minor Changes
