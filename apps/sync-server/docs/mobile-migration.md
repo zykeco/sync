@@ -9,8 +9,8 @@ removed fields just ride along in the payload.
 Because there is a single user, there is **no data migration**: the server DB is dropped and
 rebuilt empty. The mobile app must perform a **one-time full resync** (details below).
 
-This document is the spec for updating the mobile sync client. The server is already deployed
-with these changes.
+This document is the spec for updating the mobile sync client. It targets the schemaless
+`records` rework (zyke-sync `0.11.0`); cut the client over once that server build is deployed.
 
 ---
 
@@ -59,6 +59,13 @@ the app needs there.
 
 > Note the wipe response changed: it is now a single total `deleted` count, **not** the old
 > per-namespace `wiped` object.
+
+**`stored` / `deleted` reflect what actually changed — not an echo of your input.**
+`stored` contains only the ids the server actually persisted: a row whose `updatedAt` is **not**
+newer than the stored copy is skipped by last-write-wins and **will be absent** from `stored`.
+Likewise `delete` returns only ids that actually existed. This is expected — do **not** treat a
+missing id as a failure. (If you advance a sync cursor, advance it on a 2xx response, not on
+per-id presence in `stored`.)
 
 ### Collections (9)
 
@@ -138,7 +145,7 @@ the app must:
    any per-entity server-ack bookkeeping, and any "already uploaded" flags. The app must treat
    the server as having **none** of its data.
 2. **Re-push the entire local dataset** once, across all 9 collections, using the new envelope
-   format and string ids.
+   format.
 3. After that initial full upload, resume normal incremental sync.
 
 If cursors are not reset, the app will assume the server already has data it does not, and the
