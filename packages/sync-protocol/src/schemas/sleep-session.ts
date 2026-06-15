@@ -17,6 +17,13 @@ export const SleepCycle = Type.Object({
 });
 export type SleepCycle = Static<typeof SleepCycle>;
 
+// A brief micro-awakening that overlaps the cycles timeline (no stage of its own).
+export const SleepDisturbance = Type.Object({
+  startS: UnixSeconds,
+  endS: UnixSeconds,
+});
+export type SleepDisturbance = Static<typeof SleepDisturbance>;
+
 export const SleepSessionType = Type.Union([Type.Literal('night'), Type.Literal('nap')]);
 export type SleepSessionType = Static<typeof SleepSessionType>;
 
@@ -58,6 +65,8 @@ export const SleepSessionPayloadV1 = Type.Object(
     sleepEfficiency: Type.Number({ minimum: 0, maximum: 1 }),
     restorativeSleepS: Type.Integer({ minimum: 0 }),
     cycles: Type.Array(SleepCycle),
+    // Optional for backward compat — old clients omit it, old stored payloads lack it.
+    disturbances: Type.Optional(Type.Array(SleepDisturbance)),
     binaryModelVersion: Type.Union([Type.String(), Type.Null()]),
     stagesModelVersion: Type.Union([Type.String(), Type.Null()]),
     isManual: Type.Union([Type.Literal(0), Type.Literal(1)]),
