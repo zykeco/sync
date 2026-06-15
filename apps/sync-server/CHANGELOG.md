@@ -1,5 +1,11 @@
 # @zykeco/sync-server
 
+## 0.10.1
+
+### Patch Changes
+
+- [`fbb81e7`](https://github.com/zykeco/sync/commit/fbb81e746ffd32b2b878c5de8354c3d2d5db0c3c) Thanks [@ps73](https://github.com/ps73)! - Bump dependencies
+
 ## 0.10.0
 
 ### Minor Changes
