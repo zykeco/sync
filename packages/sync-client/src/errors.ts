@@ -14,17 +14,11 @@ export interface SyncClientErrorOptions {
   cause?: unknown;
 }
 
-export type SyncNamespace =
-  | 'dailyMetrics'
-  | 'weeklyMetrics'
-  | 'sleepSessions'
-  | 'userTimezones'
-  | 'userProfile'
-  | 'dailyStressBurden'
-  | 'heartRateMinute'
-  | 'hrZoneHistory'
-  | 'activities'
-  | 'activityHeartRate';
+/**
+ * The collection a failed request belonged to (e.g. `daily_metrics`,
+ * `activities`). A plain string so new collections need no client change.
+ */
+export type SyncNamespace = string;
 
 export class SyncClientError extends Error {
   readonly code: SyncClientErrorCode;

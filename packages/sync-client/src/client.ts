@@ -18,7 +18,7 @@ export type SyncProgressEvent =
   | { phase: 'authenticating' }
   | PushProgress
   | { phase: 'wiping' }
-  | { phase: 'wiped'; wiped: WipeResult['wiped'] }
+  | { phase: 'wiped'; deleted: WipeResult['deleted'] }
   | { phase: 'done'; stored: PushResult['stored']; deleted: PushResult['deleted'] };
 
 export interface SyncOptions {
@@ -187,7 +187,7 @@ export function createSyncClient(options: CreateSyncClientOptions = {}): SyncCli
       onProgress?.({ phase: 'wiping' });
       const result = await wipeAll(fetchAdapter, baseUrl, credential);
       state = 'ready';
-      onProgress?.({ phase: 'wiped', wiped: result.wiped });
+      onProgress?.({ phase: 'wiped', deleted: result.deleted });
       return result;
     } catch (err) {
       wrapError(err);

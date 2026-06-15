@@ -1,17 +1,9 @@
 import { Type } from '@sinclair/typebox';
-import { and, asc, desc, eq, gt, gte, lte, type SQL } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 
+import { COLLECTIONS } from '../collections.js';
 import type { Db } from '../db/client.js';
-import {
-  dailyMetrics,
-  dailyStressBurden,
-  heartRateMinute,
-  hrZoneHistory,
-  sleepSessions,
-  userProfile,
-  userTimezones,
-  weeklyMetrics,
-} from '../db/schema.js';
+import { records } from '../db/schema.js';
 import { inferValueType } from './metric-types.js';
 import type { ToolDefinition } from './server.js';
 import type { TimezoneResolver } from './timezones.js';
@@ -20,6 +12,13 @@ import { formatHmsFromSeconds, formatTzIso } from './transforms.js';
 const Limit = Type.Optional(Type.Integer({ minimum: 1, maximum: 500, default: 100 }));
 const IsoDate = Type.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' });
 const UnixMs = Type.Integer({ minimum: 0 });
+
+interface RecordRow {
+  id: number;
+  updatedAt: number;
+  payloadVersion: number;
+  payload: unknown;
+}
 
 function tzIso(resolver: TimezoneResolver, utcMs: number): string | null {
   const row = resolver.resolveAt(utcMs);
@@ -32,15 +31,119 @@ function applyLimit(n: number | undefined): number {
   return Math.min(Math.max(1, n), 500);
 }
 
-function and$(...parts: (SQL | undefined)[]): SQL | undefined {
-  const filtered = parts.filter((p): p is SQL => p !== undefined);
-  if (filtered.length === 0) return undefined;
-  if (filtered.length === 1) return filtered[0];
-  return and(...filtered);
+function numberOrNull(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+/**
+ * SQL fragment extracting a key from a record's JSON `payload`.
+ *
+ * The JSON path is inlined as a SQL *literal* (via `sql.raw`), not a bound
+ * parameter: SQLite can only match an expression against the migration's
+ * `json_extract(...)` indexes when the path is literal — a bound-param path
+ * forces a full scan. Inlining is safe because `key` is restricted to
+ * `[A-Za-z0-9_]` (the guard below), so it can never carry quotes or path
+ * traversal; callers pass either a hardcoded constant or a validated filter key.
+ */
+function jx(key: string): SQL {
+  if (!/^[A-Za-z0-9_]+$/.test(key)) {
+    throw new Error(`invalid json key: ${key}`);
+  }
+  return sql`json_extract(${records.payload}, ${sql.raw(`'$.${key}'`)})`;
+}
+
+/** `collection = ?` plus any extra (defined) conditions, AND-ed together. */
+function scoped(collection: string, ...parts: (SQL | undefined)[]): SQL {
+  const defined = parts.filter((p): p is SQL => p !== undefined);
+  return and(eq(records.collection, collection), ...defined) as SQL;
+}
+
+/** Base select that deliberately omits the heavy `attachment` column. */
+function selectRecords(db: Db) {
+  return db
+    .select({
+      id: records.id,
+      updatedAt: records.updatedAt,
+      payloadVersion: records.payloadVersion,
+      payload: records.payload,
+    })
+    .from(records);
+}
+
+/**
+ * Flatten a record to a friendly, mostly-flat shape: the envelope `id` plus the
+ * domain `payload` lifted to the top level (close to the old per-column rows).
+ */
+function flatten(r: RecordRow): Record<string, unknown> {
+  const p = (r.payload as Record<string, unknown>) ?? {};
+  return { id: r.id, ...p };
 }
 
 export function buildTools(db: Db, tz: TimezoneResolver): ToolDefinition[] {
   return [
+    {
+      name: 'query_collection',
+      description:
+        'Generic schemaless query over any synced collection. Filters compare JSON payload keys; returns the matching records (payload fields lifted to the top level). Use the specialized list_* tools when you want timezone/duration decoration.',
+      inputSchema: Type.Object(
+        {
+          collection: Type.Union(COLLECTIONS.map((c) => Type.Literal(c))),
+          filters: Type.Optional(
+            Type.Array(
+              Type.Object(
+                {
+                  // Flat payload keys only — the pattern forbids JSON-path
+                  // traversal (`a.b`, `a[0]`) so a filter can't reach into
+                  // nested/array structure beyond a single top-level field.
+                  key: Type.String({ minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_]+$' }),
+                  op: Type.Union([
+                    Type.Literal('eq'),
+                    Type.Literal('gt'),
+                    Type.Literal('gte'),
+                    Type.Literal('lt'),
+                    Type.Literal('lte'),
+                  ]),
+                  value: Type.Union([Type.String(), Type.Number()]),
+                },
+                { additionalProperties: false },
+              ),
+              { maxItems: 8 },
+            ),
+          ),
+          limit: Limit,
+        },
+        { additionalProperties: false },
+      ),
+      async handler(args: {
+        collection: string;
+        filters?: { key: string; op: string; value: string | number }[];
+        limit?: number;
+      }) {
+        // `value` is bound as-is; comparison follows SQLite affinity, so a
+        // numeric filter should pass a JS number (e.g. `5`) and a textual one a
+        // string (e.g. `"2024-05-19"`) — mixing them risks lexical comparison.
+        const parts = (args.filters ?? []).map((f) => {
+          const col = jx(f.key);
+          switch (f.op) {
+            case 'gt':
+              return sql`${col} > ${f.value}`;
+            case 'gte':
+              return sql`${col} >= ${f.value}`;
+            case 'lt':
+              return sql`${col} < ${f.value}`;
+            case 'lte':
+              return sql`${col} <= ${f.value}`;
+            default:
+              return sql`${col} = ${f.value}`;
+          }
+        });
+        const rows = await selectRecords(db)
+          .where(scoped(args.collection, ...parts))
+          .limit(applyLimit(args.limit));
+        return { rows: rows.map(flatten) };
+      },
+    },
+
     {
       name: 'list_user_timezones',
       description:
@@ -54,26 +157,28 @@ export function buildTools(db: Db, tz: TimezoneResolver): ToolDefinition[] {
         { additionalProperties: false },
       ),
       async handler(args: { since?: number; until?: number; limit?: number }) {
-        await tz.reload();
-        const where = and$(
-          args.since !== undefined ? gte(userTimezones.effectiveFrom, args.since) : undefined,
-          args.until !== undefined ? lte(userTimezones.effectiveFrom, args.until) : undefined,
-        );
-        const q = db.select().from(userTimezones).limit(applyLimit(args.limit));
-        const rows = where
-          ? await q.where(where).orderBy(desc(userTimezones.effectiveFrom))
-          : await q.orderBy(desc(userTimezones.effectiveFrom));
-        return { rows };
+        const ef = jx('effectiveFrom');
+        const rows = await selectRecords(db)
+          .where(
+            scoped(
+              'user_timezones',
+              args.since !== undefined ? sql`${ef} >= ${args.since}` : undefined,
+              args.until !== undefined ? sql`${ef} <= ${args.until}` : undefined,
+            ),
+          )
+          .orderBy(sql`${ef} desc`)
+          .limit(applyLimit(args.limit));
+        return { rows: rows.map(flatten) };
       },
     },
 
     {
       name: 'get_user_profile',
-      description: 'Return the singleton user profile row, or null if none has been synced.',
+      description: 'Return the singleton user profile record, or null if none has been synced.',
       inputSchema: Type.Object({}, { additionalProperties: false }),
       async handler() {
-        const rows = await db.select().from(userProfile).where(eq(userProfile.id, 1)).limit(1);
-        return { profile: rows[0] ?? null };
+        const rows = await selectRecords(db).where(scoped('user_profile')).limit(1);
+        return { profile: rows[0] ? flatten(rows[0]) : null };
       },
     },
 
@@ -96,19 +201,24 @@ export function buildTools(db: Db, tz: TimezoneResolver): ToolDefinition[] {
         metricKey?: string;
         limit?: number;
       }) {
-        const where = and$(
-          args.isoDateFrom ? gte(dailyMetrics.isoDate, args.isoDateFrom) : undefined,
-          args.isoDateTo ? lte(dailyMetrics.isoDate, args.isoDateTo) : undefined,
-          args.metricKey ? eq(dailyMetrics.metricKey, args.metricKey) : undefined,
-        );
-        const q = db
-          .select()
-          .from(dailyMetrics)
-          .orderBy(desc(dailyMetrics.isoDate), asc(dailyMetrics.metricKey))
+        const isoDate = jx('isoDate');
+        const metricKey = jx('metricKey');
+        const rows = await selectRecords(db)
+          .where(
+            scoped(
+              'daily_metrics',
+              args.isoDateFrom ? sql`${isoDate} >= ${args.isoDateFrom}` : undefined,
+              args.isoDateTo ? sql`${isoDate} <= ${args.isoDateTo}` : undefined,
+              args.metricKey ? sql`${metricKey} = ${args.metricKey}` : undefined,
+            ),
+          )
+          .orderBy(sql`${isoDate} desc`, sql`${metricKey} asc`)
           .limit(applyLimit(args.limit));
-        const rows = where ? await q.where(where) : await q;
         return {
-          rows: rows.map((r) => ({ ...r, valueType: inferValueType(r.metricKey) })),
+          rows: rows.map((r) => {
+            const f = flatten(r);
+            return { ...f, valueType: inferValueType(String(f.metricKey ?? '')) };
+          }),
         };
       },
     },
@@ -131,19 +241,24 @@ export function buildTools(db: Db, tz: TimezoneResolver): ToolDefinition[] {
         metricKey?: string;
         limit?: number;
       }) {
-        const where = and$(
-          args.weekStartFrom ? gte(weeklyMetrics.weekStartIsoDate, args.weekStartFrom) : undefined,
-          args.weekStartTo ? lte(weeklyMetrics.weekStartIsoDate, args.weekStartTo) : undefined,
-          args.metricKey ? eq(weeklyMetrics.metricKey, args.metricKey) : undefined,
-        );
-        const q = db
-          .select()
-          .from(weeklyMetrics)
-          .orderBy(desc(weeklyMetrics.weekStartIsoDate), asc(weeklyMetrics.metricKey))
+        const weekStart = jx('weekStartIsoDate');
+        const metricKey = jx('metricKey');
+        const rows = await selectRecords(db)
+          .where(
+            scoped(
+              'weekly_metrics',
+              args.weekStartFrom ? sql`${weekStart} >= ${args.weekStartFrom}` : undefined,
+              args.weekStartTo ? sql`${weekStart} <= ${args.weekStartTo}` : undefined,
+              args.metricKey ? sql`${metricKey} = ${args.metricKey}` : undefined,
+            ),
+          )
+          .orderBy(sql`${weekStart} desc`, sql`${metricKey} asc`)
           .limit(applyLimit(args.limit));
-        const rows = where ? await q.where(where) : await q;
         return {
-          rows: rows.map((r) => ({ ...r, valueType: inferValueType(r.metricKey) })),
+          rows: rows.map((r) => {
+            const f = flatten(r);
+            return { ...f, valueType: inferValueType(String(f.metricKey ?? '')) };
+          }),
         };
       },
     },
@@ -162,18 +277,23 @@ export function buildTools(db: Db, tz: TimezoneResolver): ToolDefinition[] {
       ),
       async handler(args: { isoDateFrom?: string; isoDateTo?: string; limit?: number }) {
         await tz.reload();
-        const where = and$(
-          args.isoDateFrom ? gte(dailyStressBurden.isoDate, args.isoDateFrom) : undefined,
-          args.isoDateTo ? lte(dailyStressBurden.isoDate, args.isoDateTo) : undefined,
-        );
-        const q = db
-          .select()
-          .from(dailyStressBurden)
-          .orderBy(desc(dailyStressBurden.isoDate))
+        const isoDate = jx('isoDate');
+        const rows = await selectRecords(db)
+          .where(
+            scoped(
+              'daily_stress_burden',
+              args.isoDateFrom ? sql`${isoDate} >= ${args.isoDateFrom}` : undefined,
+              args.isoDateTo ? sql`${isoDate} <= ${args.isoDateTo}` : undefined,
+            ),
+          )
+          .orderBy(sql`${isoDate} desc`)
           .limit(applyLimit(args.limit));
-        const rows = where ? await q.where(where) : await q;
         return {
-          rows: rows.map((r) => ({ ...r, peakScoreTz: tzIso(tz, r.peakScoreUtc) })),
+          rows: rows.map((r) => {
+            const f = flatten(r);
+            const peak = numberOrNull(f.peakScoreUtc);
+            return { ...f, peakScoreTz: peak !== null ? tzIso(tz, peak) : null };
+          }),
         };
       },
     },
@@ -201,25 +321,29 @@ export function buildTools(db: Db, tz: TimezoneResolver): ToolDefinition[] {
       }) {
         await tz.reload();
         const lim = applyLimit(args.limit);
-        const where = and$(
-          args.fromUtcMs !== undefined
-            ? gte(heartRateMinute.minuteStartUtc, args.fromUtcMs)
-            : undefined,
-          args.toUtcMs !== undefined
-            ? lte(heartRateMinute.minuteStartUtc, args.toUtcMs)
-            : undefined,
-          args.deviceId !== undefined ? eq(heartRateMinute.deviceId, args.deviceId) : undefined,
-          args.cursor !== undefined ? gt(heartRateMinute.minuteStartUtc, args.cursor) : undefined,
-        );
-        const q = db
-          .select()
-          .from(heartRateMinute)
-          .orderBy(asc(heartRateMinute.minuteStartUtc))
+        const msu = jx('minuteStartUtc');
+        const rows = await selectRecords(db)
+          .where(
+            scoped(
+              'heart_rate_minute',
+              args.fromUtcMs !== undefined ? sql`${msu} >= ${args.fromUtcMs}` : undefined,
+              args.toUtcMs !== undefined ? sql`${msu} <= ${args.toUtcMs}` : undefined,
+              args.deviceId !== undefined ? sql`${jx('deviceId')} = ${args.deviceId}` : undefined,
+              args.cursor !== undefined ? sql`${msu} > ${args.cursor}` : undefined,
+            ),
+          )
+          .orderBy(sql`${msu} asc`)
           .limit(lim);
-        const rows = where ? await q.where(where) : await q;
-        const decorated = rows.map((r) => ({ ...r, minuteStartTz: tzIso(tz, r.minuteStartUtc) }));
+        const decorated = rows.map((r) => {
+          const f = flatten(r);
+          const m = numberOrNull(f.minuteStartUtc);
+          return { ...f, minuteStartTz: m !== null ? tzIso(tz, m) : null };
+        });
         const last = rows[rows.length - 1];
-        const nextCursor = rows.length === lim && last ? last.minuteStartUtc : null;
+        const lastMinute = last
+          ? numberOrNull((last.payload as Record<string, unknown> | null)?.minuteStartUtc)
+          : null;
+        const nextCursor = rows.length === lim ? lastMinute : null;
         return { rows: decorated, nextCursor };
       },
     },
@@ -238,16 +362,17 @@ export function buildTools(db: Db, tz: TimezoneResolver): ToolDefinition[] {
       ),
       async handler(args: { isoDateFrom?: string; isoDateTo?: string; limit?: number }) {
         await tz.reload();
-        const where = and$(
-          args.isoDateFrom ? gte(sleepSessions.isoDate, args.isoDateFrom) : undefined,
-          args.isoDateTo ? lte(sleepSessions.isoDate, args.isoDateTo) : undefined,
-        );
-        const q = db
-          .select()
-          .from(sleepSessions)
-          .orderBy(desc(sleepSessions.isoDate))
+        const isoDate = jx('isoDate');
+        const rows = await selectRecords(db)
+          .where(
+            scoped(
+              'sleep_sessions',
+              args.isoDateFrom ? sql`${isoDate} >= ${args.isoDateFrom}` : undefined,
+              args.isoDateTo ? sql`${isoDate} <= ${args.isoDateTo}` : undefined,
+            ),
+          )
+          .orderBy(sql`${isoDate} desc`)
           .limit(applyLimit(args.limit));
-        const rows = where ? await q.where(where) : await q;
         return { rows: rows.map((r) => decorateSleepSession(r, tz)) };
       },
     },
@@ -264,30 +389,86 @@ export function buildTools(db: Db, tz: TimezoneResolver): ToolDefinition[] {
         { additionalProperties: false },
       ),
       async handler(args: { effectiveFromDate?: string; limit?: number }) {
-        const where = args.effectiveFromDate
-          ? gte(hrZoneHistory.effectiveFromIsoDate, args.effectiveFromDate)
-          : undefined;
-        const q = db
-          .select()
-          .from(hrZoneHistory)
-          .orderBy(desc(hrZoneHistory.effectiveFromIsoDate))
+        const eff = jx('effectiveFromIsoDate');
+        const rows = await selectRecords(db)
+          .where(
+            scoped(
+              'hr_zone_history',
+              args.effectiveFromDate ? sql`${eff} >= ${args.effectiveFromDate}` : undefined,
+            ),
+          )
+          .orderBy(sql`${eff} desc`)
           .limit(applyLimit(args.limit));
-        const rows = where ? await q.where(where) : await q;
-        return { rows };
+        return { rows: rows.map(flatten) };
+      },
+    },
+
+    {
+      name: 'list_activities',
+      description:
+        'List activities (summary only — heart-rate samples are omitted; use get_activity for those). Ordered by start time descending.',
+      inputSchema: Type.Object(
+        {
+          startedFromUtcMs: Type.Optional(UnixMs),
+          startedToUtcMs: Type.Optional(UnixMs),
+          limit: Limit,
+        },
+        { additionalProperties: false },
+      ),
+      async handler(args: { startedFromUtcMs?: number; startedToUtcMs?: number; limit?: number }) {
+        const started = jx('startedAtUtc');
+        const rows = await selectRecords(db)
+          .where(
+            scoped(
+              'activities',
+              args.startedFromUtcMs !== undefined
+                ? sql`${started} >= ${args.startedFromUtcMs}`
+                : undefined,
+              args.startedToUtcMs !== undefined
+                ? sql`${started} <= ${args.startedToUtcMs}`
+                : undefined,
+            ),
+          )
+          .orderBy(sql`${started} desc`)
+          .limit(applyLimit(args.limit));
+        return { rows: rows.map(flatten) };
+      },
+    },
+
+    {
+      name: 'get_activity',
+      description:
+        'Return a single activity by id, including its heart-rate samples (the `attachment`).',
+      inputSchema: Type.Object(
+        { id: Type.Integer({ minimum: 0 }) },
+        { additionalProperties: false },
+      ),
+      async handler(args: { id: number }) {
+        const rows = await db
+          .select({
+            id: records.id,
+            updatedAt: records.updatedAt,
+            payloadVersion: records.payloadVersion,
+            payload: records.payload,
+            attachment: records.attachment,
+          })
+          .from(records)
+          .where(and(eq(records.collection, 'activities'), eq(records.id, args.id)))
+          .limit(1);
+        const row = rows[0];
+        if (!row) return { activity: null };
+        return { activity: { ...flatten(row), attachment: row.attachment ?? null } };
       },
     },
   ];
 }
 
 /**
- * Decorate a sleep session row with timezone-aware timestamps and
+ * Decorate a sleep session record with timezone-aware timestamps and
  * human-readable duration strings. The mobile schema deliberately stores the
  * domain shape as opaque JSON, so we narrow defensively per field.
  */
-function decorateSleepSession(
-  row: typeof sleepSessions.$inferSelect,
-  tz: TimezoneResolver,
-): Record<string, unknown> {
+function decorateSleepSession(row: RecordRow, tz: TimezoneResolver): Record<string, unknown> {
   const payload = (row.payload as Record<string, unknown>) ?? {};
   const decoratedPayload: Record<string, unknown> = { ...payload };
 
@@ -317,9 +498,5 @@ function decorateSleepSession(
     };
   });
 
-  return { ...row, payload: decoratedPayload };
-}
-
-function numberOrNull(v: unknown): number | null {
-  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  return { id: row.id, updatedAt: row.updatedAt, payload: decoratedPayload };
 }

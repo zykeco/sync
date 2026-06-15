@@ -1,7 +1,7 @@
-import { desc } from 'drizzle-orm';
+import { desc, eq, sql } from 'drizzle-orm';
 
 import type { Db } from '../db/client.js';
-import { userTimezones } from '../db/schema.js';
+import { records } from '../db/schema.js';
 
 export interface TimezoneRow {
   timezone: string;
@@ -17,21 +17,24 @@ export interface TimezoneResolver {
 }
 
 /**
- * Cache the (small) user_timezones table in memory, sorted by effectiveFrom
- * descending. Lookups are O(log n) via binary search on the sorted list.
+ * Cache the (small) user_timezones collection in memory, sorted by
+ * effectiveFrom descending. The timezone fields live inside each record's JSON
+ * payload, so they are read via json_extract.
  */
 export function createTimezoneResolver(db: Db): TimezoneResolver {
   let cache: TimezoneRow[] = [];
 
   async function reload(): Promise<void> {
+    const effectiveFrom = sql<number>`json_extract(${records.payload}, '$.effectiveFrom')`;
     const rows = await db
       .select({
-        timezone: userTimezones.timezone,
-        utcOffsetMinutes: userTimezones.utcOffsetMinutes,
-        effectiveFrom: userTimezones.effectiveFrom,
+        timezone: sql<string>`json_extract(${records.payload}, '$.timezone')`,
+        utcOffsetMinutes: sql<number>`json_extract(${records.payload}, '$.utcOffsetMinutes')`,
+        effectiveFrom,
       })
-      .from(userTimezones)
-      .orderBy(desc(userTimezones.effectiveFrom));
+      .from(records)
+      .where(eq(records.collection, 'user_timezones'))
+      .orderBy(desc(effectiveFrom));
     cache = rows;
   }
 
