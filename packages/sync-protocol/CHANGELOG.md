@@ -1,5 +1,11 @@
 # @zykeco/sync-protocol
 
+## 0.7.1
+
+### Patch Changes
+
+- [#27](https://github.com/zykeco/sync/pull/27) [`f6fb376`](https://github.com/zykeco/sync/commit/f6fb3764f2194f23bf189697e0b5230b8c866138) Thanks [@ps73](https://github.com/ps73)! - Add optional `disturbances` field to the sleep session payload (`SleepSessionPayloadV1`) plus the `SleepDisturbance` schema. Disturbances are bridged micro-awakenings recorded as a separate, overlapping layer alongside `cycles`. The field is optional for backward compatibility; the sync server stores it transparently in the opaque payload blob (no server change).
+
 ## 0.7.0
 
 ### Minor Changes
