@@ -16,3 +16,6 @@ CREATE TABLE `records` (
 	`attachment` text,
 	PRIMARY KEY(`collection`, `id`)
 );
+--> statement-breakpoint
+CREATE INDEX `records_hr_minute_idx` ON `records` (json_extract(payload, '$.minuteStartUtc')) WHERE collection = 'heart_rate_minute';--> statement-breakpoint
+CREATE INDEX `records_activity_started_idx` ON `records` (json_extract(payload, '$.startedAtUtc')) WHERE collection = 'activities';

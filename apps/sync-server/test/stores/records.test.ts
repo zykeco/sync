@@ -37,12 +37,19 @@ test('upsertBatch inserts new rows and returns their ids', async () => {
   assert.equal(all.length, 2);
 });
 
-test('upsertBatch is last-write-wins on updatedAt', async () => {
+test('upsertBatch is last-write-wins and only returns ids actually written', async () => {
   const db = await freshDb();
   const store = createRecordsStore(db);
 
   await store.upsertBatch('daily_metrics', [row(1, 2000, { value: 'new' })], Date.now());
-  await store.upsertBatch('daily_metrics', [row(1, 1000, { value: 'stale' })], Date.now());
+  // Stale write (older updatedAt) is skipped by the LWW guard...
+  const staleStored = await store.upsertBatch(
+    'daily_metrics',
+    [row(1, 1000, { value: 'stale' })],
+    Date.now(),
+  );
+  // ...so it is NOT reported as stored.
+  assert.deepEqual(staleStored, []);
 
   const [stored] = await db
     .select()
@@ -105,18 +112,24 @@ test('deleteBatch is a no-op for an empty id list', async () => {
   assert.equal((await db.select().from(records)).length, 1);
 });
 
-test('wipeCollection clears one collection; wipeAll clears everything', async () => {
+test('deleteBatch only returns ids that actually existed', async () => {
+  const db = await freshDb();
+  const store = createRecordsStore(db);
+
+  await store.upsertBatch('daily_metrics', [row(1, 1)], Date.now());
+  // id 1 exists, id 999 does not — only 1 comes back.
+  const deleted = await store.deleteBatch('daily_metrics', [1, 999]);
+  assert.deepEqual(deleted, [1]);
+});
+
+test('wipeAll clears every collection', async () => {
   const db = await freshDb();
   const store = createRecordsStore(db);
 
   await store.upsertBatch('daily_metrics', [row(1, 1), row(2, 1)], Date.now());
   await store.upsertBatch('activities', [row(3, 1)], Date.now());
 
-  const wiped = await store.wipeCollection('daily_metrics');
-  assert.equal(wiped, 2);
-  assert.equal((await db.select().from(records)).length, 1);
-
   const wipedAll = await store.wipeAll();
-  assert.equal(wipedAll, 1);
+  assert.equal(wipedAll, 3);
   assert.equal((await db.select().from(records)).length, 0);
 });

@@ -16,10 +16,8 @@ export interface RecordsStore {
     rows: readonly RecordWrite[],
     serverNowMs: number,
   ): Promise<number[]>;
-  /** Hard-deletes rows by id within `collection`. Returns ids processed. */
+  /** Hard-deletes rows by id within `collection`. Returns the ids actually removed. */
   deleteBatch(collection: string, ids: readonly number[]): Promise<number[]>;
-  /** Hard-deletes every row in a single collection. Returns the count deleted. */
-  wipeCollection(collection: string): Promise<number>;
   /** Hard-deletes every record across all collections. Returns the count deleted. */
   wipeAll(): Promise<number>;
 }

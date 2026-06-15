@@ -35,9 +35,21 @@ function numberOrNull(v: unknown): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
-/** SQL fragment extracting a key from a record's JSON `payload`. */
+/**
+ * SQL fragment extracting a key from a record's JSON `payload`.
+ *
+ * The JSON path is inlined as a SQL *literal* (via `sql.raw`), not a bound
+ * parameter: SQLite can only match an expression against the migration's
+ * `json_extract(...)` indexes when the path is literal — a bound-param path
+ * forces a full scan. Inlining is safe because `key` is restricted to
+ * `[A-Za-z0-9_]` (the guard below), so it can never carry quotes or path
+ * traversal; callers pass either a hardcoded constant or a validated filter key.
+ */
 function jx(key: string): SQL {
-  return sql`json_extract(${records.payload}, ${'$.' + key})`;
+  if (!/^[A-Za-z0-9_]+$/.test(key)) {
+    throw new Error(`invalid json key: ${key}`);
+  }
+  return sql`json_extract(${records.payload}, ${sql.raw(`'$.${key}'`)})`;
 }
 
 /** `collection = ?` plus any extra (defined) conditions, AND-ed together. */
@@ -80,7 +92,10 @@ export function buildTools(db: Db, tz: TimezoneResolver): ToolDefinition[] {
             Type.Array(
               Type.Object(
                 {
-                  key: Type.String({ minLength: 1, maxLength: 64 }),
+                  // Flat payload keys only — the pattern forbids JSON-path
+                  // traversal (`a.b`, `a[0]`) so a filter can't reach into
+                  // nested/array structure beyond a single top-level field.
+                  key: Type.String({ minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_]+$' }),
                   op: Type.Union([
                     Type.Literal('eq'),
                     Type.Literal('gt'),
@@ -104,6 +119,9 @@ export function buildTools(db: Db, tz: TimezoneResolver): ToolDefinition[] {
         filters?: { key: string; op: string; value: string | number }[];
         limit?: number;
       }) {
+        // `value` is bound as-is; comparison follows SQLite affinity, so a
+        // numeric filter should pass a JS number (e.g. `5`) and a textual one a
+        // string (e.g. `"2024-05-19"`) — mixing them risks lexical comparison.
         const parts = (args.filters ?? []).map((f) => {
           const col = jx(f.key);
           switch (f.op) {

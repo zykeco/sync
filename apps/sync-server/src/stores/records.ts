@@ -21,7 +21,10 @@ export function createRecordsStore(db: Db): RecordsStore {
         payload: r.payload,
         attachment: r.attachment ?? null,
       }));
-      await db
+      // RETURNING reflects rows actually inserted/updated. A row the LWW guard
+      // skips (the conflict WHERE is false) is a no-op and is NOT returned, so
+      // `stored` reports only what was persisted — never stale writes echoed back.
+      const written = await db
         .insert(records)
         .values(values)
         .onConflictDoUpdate({
@@ -34,21 +37,20 @@ export function createRecordsStore(db: Db): RecordsStore {
           },
           // LWW guard — stale writes (older updatedAt) are ignored.
           where: sql`excluded.updated_at > ${records.updatedAt}`,
-        });
-      return rows.map((r) => r.id);
+        })
+        .returning({ id: records.id });
+      return written.map((r) => r.id);
     },
 
     async deleteBatch(collection: string, ids: readonly number[]): Promise<number[]> {
       if (ids.length === 0) return [];
-      await db
+      // RETURNING reports the ids that actually existed and were removed —
+      // ids with no matching row are silently absent rather than echoed back.
+      const deleted = await db
         .delete(records)
-        .where(and(eq(records.collection, collection), inArray(records.id, [...ids])));
-      return [...ids];
-    },
-
-    async wipeCollection(collection: string): Promise<number> {
-      const result = await db.delete(records).where(eq(records.collection, collection));
-      return result.rowsAffected;
+        .where(and(eq(records.collection, collection), inArray(records.id, [...ids])))
+        .returning({ id: records.id });
+      return deleted.map((r) => r.id);
     },
 
     async wipeAll(): Promise<number> {

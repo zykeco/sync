@@ -35,3 +35,11 @@ export const records = sqliteTable(
     pk: primaryKey({ columns: [t.collection, t.id] }),
   }),
 );
+
+// NOTE: the MCP read tools filter/sort on JSON keys via `json_extract`. For the
+// only high-cardinality collections (`heart_rate_minute` ≈ 500k rows/yr,
+// `activities` HR) those reads are accelerated by partial expression indexes
+// declared directly in the migration SQL (`drizzle/0000_*.sql`), because
+// drizzle-kit cannot currently codegen expression indexes correctly. Keep the
+// two in sync if the hot read keys change. Low-cardinality, date-keyed
+// collections stay unindexed — their partitions are tiny.
