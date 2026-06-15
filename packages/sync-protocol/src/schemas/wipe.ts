@@ -16,16 +16,8 @@ export const WipeRequest = Type.Object(
 export type WipeRequest = Static<typeof WipeRequest>;
 
 export const WipeAck = Type.Object({
-  wiped: Type.Object({
-    dailyMetrics: Type.Integer({ minimum: 0 }),
-    weeklyMetrics: Type.Integer({ minimum: 0 }),
-    sleepSessions: Type.Integer({ minimum: 0 }),
-    userTimezones: Type.Integer({ minimum: 0 }),
-    userProfile: Type.Integer({ minimum: 0 }),
-    dailyStressBurden: Type.Integer({ minimum: 0 }),
-    heartRateMinute: Type.Integer({ minimum: 0 }),
-    hrZoneHistory: Type.Integer({ minimum: 0 }),
-  }),
+  /** Total number of records deleted across every collection. */
+  deleted: Type.Integer({ minimum: 0 }),
   serverNowMs: Type.Integer(),
 });
 export type WipeAck = Static<typeof WipeAck>;

@@ -1,119 +1,109 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 
-import {
-  dailyMetrics,
-  dailyStressBurden,
-  heartRateMinute,
-  hrZoneHistory,
-  sleepSessions,
-  userProfile,
-  userTimezones,
-  weeklyMetrics,
-} from '../../src/db/schema.js';
+import { records } from '../../src/db/schema.js';
 import { callMcp, obtainToken, startTestApp, type TestContext } from '../helpers.js';
 
 const TZ_BERLIN_WINTER = 60;
 const TZ_BERLIN_SUMMER = 120;
 
+/** Insert one generic record, lifting the domain object into `payload`. */
+function rec(collection: string, id: number, payload: Record<string, unknown>) {
+  return {
+    collection,
+    id,
+    updatedAt: typeof payload.updatedAt === 'number' ? payload.updatedAt : 0,
+    payloadVersion: 1,
+    payload,
+  };
+}
+
 async function seed(ctx: TestContext): Promise<void> {
-  await ctx.db.insert(userTimezones).values([
-    {
-      id: 1,
+  await ctx.db.insert(records).values([
+    rec('user_timezones', 1, {
       timezone: 'Europe/Berlin',
       type: 'initial',
       utcOffsetMinutes: TZ_BERLIN_WINTER,
       effectiveFrom: Date.UTC(2024, 0, 1),
-    },
-    {
-      id: 2,
+    }),
+    rec('user_timezones', 2, {
       timezone: 'Europe/Berlin',
       type: 'dst_change',
       utcOffsetMinutes: TZ_BERLIN_SUMMER,
       effectiveFrom: Date.UTC(2024, 2, 31, 1, 0, 0),
-    },
+    }),
   ]);
 
-  await ctx.db.insert(userProfile).values({
-    id: 1,
-    name: 'Test User',
-    birthDate: '1990-01-01',
-    height: 1.8,
-    weight: 75,
-    biologicalGender: 'male',
-    maxHeartRate: 190,
-    maxHeartRateManually: null,
-    restingHeartRate: 55,
-    vo2Max: 45,
-    heartRateZonesManually: 0,
-    hrZone1: 95,
-    hrZone2: 115,
-    hrZone3: 135,
-    hrZone4: 160,
-    hrZone5: 180,
-    trainingBackground: 'regular',
-    typicalDay: 'mostlySitting',
-    sleepGoalMinutes: 480,
-    dataRetentionLevel: 'long',
-    createdAt: Date.UTC(2024, 0, 1),
-    updatedAt: Date.UTC(2024, 0, 1),
-  });
+  await ctx.db.insert(records).values(
+    rec('user_profile', 1, {
+      name: 'Test User',
+      birthDate: '1990-01-01',
+      height: 1.8,
+      weight: 75,
+      biologicalGender: 'male',
+      maxHeartRate: 190,
+      restingHeartRate: 55,
+      vo2Max: 45,
+      trainingBackground: 'regular',
+      sleepGoalMinutes: 480,
+      createdAt: Date.UTC(2024, 0, 1),
+      updatedAt: Date.UTC(2024, 0, 1),
+    }),
+  );
 
-  await ctx.db.insert(dailyMetrics).values([
-    {
-      id: 100,
+  await ctx.db.insert(records).values([
+    rec('daily_metrics', 100, {
       isoDate: '2024-05-19',
       metricKey: 'sleep_optimum_s',
       value: 28800,
       createdAt: 0,
       updatedAt: 0,
-    },
-    {
-      id: 101,
+    }),
+    rec('daily_metrics', 101, {
       isoDate: '2024-05-19',
       metricKey: 'steps',
       value: 12345,
       createdAt: 0,
       updatedAt: 0,
-    },
-    {
-      id: 102,
+    }),
+    rec('daily_metrics', 102, {
       isoDate: '2024-05-19',
       metricKey: 'resting_bpm',
       value: 56,
       createdAt: 0,
       updatedAt: 0,
-    },
+    }),
   ]);
 
-  await ctx.db.insert(weeklyMetrics).values({
-    id: 200,
-    weekStartIsoDate: '2024-05-13',
-    metricKey: 'avg_rhr_bpm',
-    value: 58,
-    createdAt: 0,
-    updatedAt: 0,
-  });
+  await ctx.db.insert(records).values(
+    rec('weekly_metrics', 200, {
+      weekStartIsoDate: '2024-05-13',
+      metricKey: 'avg_rhr_bpm',
+      value: 58,
+      createdAt: 0,
+      updatedAt: 0,
+    }),
+  );
 
-  await ctx.db.insert(dailyStressBurden).values({
-    id: 300,
-    isoDate: '2024-05-19',
-    timezone: 'Europe/Berlin',
-    intervalsRelaxed: 100,
-    intervalsBalanced: 100,
-    intervalsElevated: 30,
-    intervalsHigh: 10,
-    intervalsScored: 240,
-    meanScore: 45,
-    peakScore: 80,
-    peakScoreUtc: Date.UTC(2024, 4, 19, 10, 1, 2), // → +02:00 → 12:01:02
-    stressBurden: 12.5,
-    updatedAt: 0,
-  });
+  await ctx.db.insert(records).values(
+    rec('daily_stress_burden', 300, {
+      isoDate: '2024-05-19',
+      timezone: 'Europe/Berlin',
+      intervalsRelaxed: 100,
+      intervalsBalanced: 100,
+      intervalsElevated: 30,
+      intervalsHigh: 10,
+      intervalsScored: 240,
+      meanScore: 45,
+      peakScore: 80,
+      peakScoreUtc: Date.UTC(2024, 4, 19, 10, 1, 2), // → +02:00 → 12:01:02
+      stressBurden: 12.5,
+      updatedAt: 0,
+    }),
+  );
 
-  await ctx.db.insert(heartRateMinute).values([
-    {
-      id: 400,
+  await ctx.db.insert(records).values([
+    rec('heart_rate_minute', 400, {
       minuteStartUtc: Date.UTC(2024, 4, 19, 10, 0, 0),
       bpmMean: 70,
       bpmMin: 65,
@@ -121,9 +111,8 @@ async function seed(ctx: TestContext): Promise<void> {
       sampleCount: 60,
       deviceId: 1,
       updatedAt: 1,
-    },
-    {
-      id: 401,
+    }),
+    rec('heart_rate_minute', 401, {
       minuteStartUtc: Date.UTC(2024, 4, 19, 10, 1, 0),
       bpmMean: 72,
       bpmMin: 66,
@@ -131,9 +120,8 @@ async function seed(ctx: TestContext): Promise<void> {
       sampleCount: 60,
       deviceId: 1,
       updatedAt: 2,
-    },
-    {
-      id: 402,
+    }),
+    rec('heart_rate_minute', 402, {
       minuteStartUtc: Date.UTC(2024, 4, 19, 10, 2, 0),
       bpmMean: 71,
       bpmMin: 65,
@@ -141,31 +129,29 @@ async function seed(ctx: TestContext): Promise<void> {
       sampleCount: 60,
       deviceId: 1,
       updatedAt: 3,
-    },
+    }),
   ]);
 
-  await ctx.db.insert(hrZoneHistory).values({
-    id: 500,
-    effectiveFromIsoDate: '2024-01-01',
-    zone1: 95,
-    zone2: 115,
-    zone3: 135,
-    zone4: 160,
-    zone5: 180,
-    createdAt: 0,
-  });
+  await ctx.db.insert(records).values(
+    rec('hr_zone_history', 500, {
+      effectiveFromIsoDate: '2024-01-01',
+      zone1: 95,
+      zone2: 115,
+      zone3: 135,
+      zone4: 160,
+      zone5: 180,
+      createdAt: 0,
+    }),
+  );
 
   // Sleep session: sleepOnset 2024-05-19 21:00 UTC (= 23:00+02:00),
   // wakeTime 2024-05-20 05:00 UTC (= 07:00+02:00).
   const sleepOnsetUtc = Math.floor(Date.UTC(2024, 4, 19, 21, 0, 0) / 1000);
   const wakeTimeUtc = Math.floor(Date.UTC(2024, 4, 20, 5, 0, 0) / 1000);
-  await ctx.db.insert(sleepSessions).values({
-    id: 600,
-    isoDate: '2024-05-19',
-    updatedAt: 0,
-    payloadVersion: 1,
-    payload: {
+  await ctx.db.insert(records).values(
+    rec('sleep_sessions', 600, {
       type: 'night',
+      isoDate: '2024-05-19',
       sleepOnsetS: sleepOnsetUtc,
       wakeTimeS: wakeTimeUtc,
       totalInBedS: 28800,
@@ -180,7 +166,24 @@ async function seed(ctx: TestContext): Promise<void> {
       ],
       isManual: 0,
       createdAt: 0,
+    }),
+  );
+
+  // Activity with a heart-rate attachment (exercised by the activities tools).
+  await ctx.db.insert(records).values({
+    collection: 'activities',
+    id: 700,
+    updatedAt: 5,
+    payloadVersion: 1,
+    payload: {
+      type: 'run',
+      source: 'watch',
+      startedAtUtc: Date.UTC(2024, 4, 19, 6, 0, 0),
+      endedAtUtc: Date.UTC(2024, 4, 19, 7, 0, 0),
+      createdAt: 0,
+      updatedAt: 5,
     },
+    attachment: { heartRate: [120, 130, 140] },
   });
 }
 
@@ -398,11 +401,13 @@ describe('MCP HTTP integration', () => {
     assert.ok((body.result as Record<string, unknown>).protocolVersion);
   });
 
-  it('tools/list returns all 8 tools', async () => {
+  it('tools/list returns all 11 tools', async () => {
     const { body } = await callMcp(ctx.url, token, 'tools/list');
     const { tools } = body.result as { tools: { name: string }[] };
     assert.deepEqual(tools.map((t) => t.name).sort(), [
+      'get_activity',
       'get_user_profile',
+      'list_activities',
       'list_daily_metrics',
       'list_daily_stress_burden',
       'list_heart_rate_minute',
@@ -410,7 +415,45 @@ describe('MCP HTTP integration', () => {
       'list_sleep_sessions',
       'list_user_timezones',
       'list_weekly_metrics',
+      'query_collection',
     ]);
+  });
+
+  it('list_activities omits the heart-rate attachment', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'list_activities',
+      arguments: {},
+    });
+    const rows = (toolResult(body).structuredContent as { rows: Record<string, unknown>[] }).rows;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.attachment, undefined);
+    assert.equal(rows[0]!.type, 'run');
+  });
+
+  it('get_activity includes the heart-rate attachment', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'get_activity',
+      arguments: { id: 700 },
+    });
+    const activity = (
+      toolResult(body).structuredContent as {
+        activity: { attachment: { heartRate: number[] } } | null;
+      }
+    ).activity;
+    assert.deepEqual(activity?.attachment, { heartRate: [120, 130, 140] });
+  });
+
+  it('query_collection filters by a payload key', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'query_collection',
+      arguments: {
+        collection: 'daily_metrics',
+        filters: [{ key: 'metricKey', op: 'eq', value: 'steps' }],
+      },
+    });
+    const rows = (toolResult(body).structuredContent as { rows: { value: number }[] }).rows;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.value, 12345);
   });
 
   it('list_user_timezones returns rows', async () => {

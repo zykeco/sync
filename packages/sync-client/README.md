@@ -7,7 +7,7 @@ Tiny, dependency-light TypeScript client for pushing time-series health data to 
 - **One method**: `client.sync({ url, secret, data?, deletions? })`
 - Handshake + auth are **short-circuited** between calls when nothing changed
 - Concurrent `sync()` calls are **serialized** automatically
-- Deletions run first; per-namespace requests within each phase fan out **in parallel**
+- Deletions run first; per-collection requests within each phase fan out **in parallel**
 
 ## Install
 
@@ -29,25 +29,23 @@ try {
     url: 'https://sync.example.com',
     secret: process.env.SYNC_SECRET!,
     data: {
-      dailyMetrics: [
+      daily_metrics: [
         {
           id: 172,
-          isoDate: '2026-05-18',
-          metricKey: 'steps',
-          value: 8421,
-          createdAt: Date.now(),
           updatedAt: Date.now(),
+          payloadVersion: 1,
+          payload: { isoDate: '2026-05-18', metricKey: 'steps', value: 8421 },
         },
       ],
     },
     // Hard-delete by id, runs before upserts. Missing ids are silent successes.
     deletions: {
-      dailyMetrics: [171, 178],
+      daily_metrics: [171, 178],
     },
   });
 
-  console.log(result.stored.dailyMetrics); // [172]
-  console.log(result.deleted.dailyMetrics); // [171, 178]
+  console.log(result.stored.daily_metrics); // [172]
+  console.log(result.deleted.daily_metrics); // [171, 178]
   console.log(result.serverNowMs); // server clock at ack time
 } catch (err) {
   if (err instanceof SyncClientError) {
@@ -74,103 +72,81 @@ Returns a stateful client. Reuse the same instance across calls — it remembers
 | ------------ | ------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------- |
 | `url`        | `string`                             | no\*     | Base URL of the sync server. Trailing slashes are normalized away. Optional when set via `setDefaultOptions`. |
 | `secret`     | `string`                             | no\*     | Write-secret configured on the sync server. Optional when set via `setDefaultOptions`.                        |
-| `data`       | `SyncData`                           | no       | One or more namespaces to upsert (see below).                                                                 |
-| `deletions`  | `SyncDeletions`                      | no       | Per-namespace ids to hard-delete. Runs before upserts. Missing ids are silent successes.                      |
+| `data`       | `SyncData`                           | no       | Records to upsert, keyed by collection (see below).                                                           |
+| `deletions`  | `SyncDeletions`                      | no       | Per-collection ids to hard-delete. Runs before upserts. Missing ids are silent successes.                     |
 | `onProgress` | `(event: SyncProgressEvent) => void` | no       | Receives lifecycle events: `verifying`, `authenticating`, `deleting`, `deleted`, `pushing`, `pushed`, `done`. |
 
 `token` is reserved for a future SaaS auth flow and currently rejected.
 
-#### `SyncData`
+#### `SyncData` / `RecordWrite`
+
+Storage is **schemaless**: every entity is a generic envelope keyed by collection. The domain
+shape lives inside `payload`, so the app can evolve fields without a server release.
 
 ```ts
-interface SyncData {
-  dailyMetrics?: DailyMetricWrite[];
-  weeklyMetrics?: WeeklyMetricWrite[];
-  sleepSessions?: SleepSessionWrite[];
-}
-```
+type SyncData = Record<string, RecordWrite[]>; // keyed by collection name
 
-Types are re-exported from `@zykeco/sync-protocol`. Empty arrays (or omitted keys) are skipped — no network call is made for that namespace.
-
-#### Sleep sessions: envelope + payload
-
-`sleep_sessions` uses a **schemaless envelope** on the server. Only sync metadata is typed on the wire; the domain shape lives inside `payload`, so the mobile app can evolve fields without a server release.
-
-```ts
-interface SleepSessionWrite {
-  id: number; // client-generated integer id
-  isoDate: string; // YYYY-MM-DD
+interface RecordWrite {
+  id: number; // the local integer PK; stable & unique per (collection, id)
   updatedAt: number; // epoch ms, used as last-write-wins clock
   payloadVersion: number; // starts at 1
-  payload: Record<string, unknown>; // owned by the client
+  payload: Record<string, unknown>; // the domain object — owned by the client
+  attachment?: Record<string, unknown> | null; // optional heavy blob (e.g. activity HR)
 }
 ```
 
-Use the `makeSleepSessionWrite()` helper from `@zykeco/sync-protocol` to keep types tight on the client while the wire stays permissive:
+`RecordWrite` is re-exported from `@zykeco/sync-protocol`. Empty arrays (or omitted collections)
+are skipped — no network call is made for them. Collection names: `daily_metrics`,
+`weekly_metrics`, `sleep_sessions`, `user_timezones`, `user_profile`, `daily_stress_burden`,
+`heart_rate_minute`, `hr_zone_history`, `activities`.
 
 ```ts
-import { makeSleepSessionWrite } from '@zykeco/sync-protocol';
-
 await client.sync({
   url,
   secret,
   data: {
-    sleepSessions: [
-      makeSleepSessionWrite({
+    daily_metrics: [
+      {
         id: 41,
-        isoDate: '2026-05-17',
         updatedAt: Date.now(),
-        payload: {
-          type: 'night',
-          sleepOnsetS: 1747459200,
-          wakeTimeS: 1747488000,
-          totalInBedS: 28800,
-          totalSleepS: 25200,
-          wasoS: 600,
-          sleepEfficiency: 0.91,
-          // …rest of SleepSessionPayloadV1
-        },
-      }),
+        payloadVersion: 1,
+        payload: { isoDate: '2026-05-17', metricKey: 'rhr', value: 58 },
+      },
+    ],
+    activities: [
+      {
+        id: 700,
+        updatedAt: Date.now(),
+        payloadVersion: 1,
+        payload: { type: 'run', source: 'watch', startedAtUtc: 1747459200000 },
+        attachment: { heartRate: [120, 130, 140] }, // kept out of list reads
+      },
     ],
   },
 });
 ```
 
-The server applies **last-write-wins**: an incoming row with `updatedAt <= stored.updatedAt` is silently ignored.
-
-Hard-delete via the top-level `deletions.sleepSessions: number[]` field on `sync()`.
+The server applies **last-write-wins**: an incoming row with `updatedAt <= stored.updatedAt` is silently ignored. Always send the **complete** payload — the server replaces the whole record (no field-level merge).
 
 #### `SyncDeletions`
 
 ```ts
-interface SyncDeletions {
-  dailyMetrics?: number[];
-  weeklyMetrics?: number[];
-  sleepSessions?: number[];
-}
+type SyncDeletions = Record<string, number[]>; // collection → ids to hard-delete
 ```
 
-Per-namespace ids to hard-delete. Deletions are sent **before** upserts and are silently idempotent — deleting a non-existent id is not an error.
+Per-collection ids to hard-delete. Deletions are sent **before** upserts and are silently idempotent — deleting a non-existent id is not an error.
 
 #### `PushResult`
 
 ```ts
 interface PushResult {
-  stored: {
-    dailyMetrics: number[];
-    weeklyMetrics: number[];
-    sleepSessions: number[];
-  };
-  deleted: {
-    dailyMetrics: number[];
-    weeklyMetrics: number[];
-    sleepSessions: number[];
-  };
+  stored: Record<string, number[]>; // collection → ids accepted
+  deleted: Record<string, number[]>; // collection → ids deleted
   serverNowMs: number;
 }
 ```
 
-`stored[namespace]` and `deleted[namespace]` are the **ids** the server accepted (idempotent — duplicates are deduped).
+Only collections that were pushed/deleted appear in the maps. `stored[collection]` and `deleted[collection]` are the **ids** the server accepted (idempotent — duplicates are deduped).
 
 ### `client.setDefaultOptions(options): Promise<void>`
 
@@ -197,13 +173,13 @@ await client.setDefaultOptions({
 });
 
 // url + secret now implicit
-await client.sync({ data: { dailyMetrics: [...] } });
+await client.sync({ data: { daily_metrics: [...] } });
 await client.wipe();
 ```
 
 ### `client.wipe(options): Promise<WipeResult>`
 
-**Destructive.** Deletes every row in `dailyMetrics`, `weeklyMetrics`, and `sleepSessions` on the server. Requires the write secret. The client sends the protocol-defined confirmation token (`"wipe-all-data"`) in the body so that accidental requests via curl/fetch are rejected by the server.
+**Destructive.** Deletes every record across all collections on the server. Requires the write secret. The client sends the protocol-defined confirmation token (`"wipe-all-data"`) in the body so that accidental requests via curl/fetch are rejected by the server.
 
 | Option       | Type                                 | Required | Description                            |
 | ------------ | ------------------------------------ | -------- | -------------------------------------- |
@@ -212,11 +188,11 @@ await client.wipe();
 | `onProgress` | `(event: SyncProgressEvent) => void` | no       | Emits `wiping` / `wiped` phases.       |
 
 ```ts
-const { wiped, serverNowMs } = await client.wipe({
+const { deleted, serverNowMs } = await client.wipe({
   url: 'https://sync.example.com',
   secret: process.env.SYNC_SECRET!,
 });
-// wiped === { dailyMetrics: 2, weeklyMetrics: 1, sleepSessions: 3 }
+// deleted === 6  (total records removed across all collections)
 ```
 
 `client.sync()` and `client.wipe()` share the same serialization queue, so a wipe issued while a sync is in flight waits for the sync to settle (and vice versa).
@@ -238,13 +214,13 @@ Thrown for every failure mode. Inspect `error.code`:
 | `fetch_failed`       | Network/transport failure or response schema mismatch.                   |
 | `aborted`            | Request was aborted.                                                     |
 
-Extra fields where applicable: `status` (HTTP code), `namespace` (which batch failed), `cause` (original error).
+Extra fields where applicable: `status` (HTTP code), `namespace` (the collection whose batch failed), `cause` (original error).
 
 ## Behaviour details
 
 ### Handshake short-circuit
 
-The first call to `sync()` for a new `url` does `GET /v1/health`; the first call with a new `secret` does an auth probe (an empty `POST /v1/sync/daily-metrics/batch` with `{ rows: [] }` — the server short-circuits, no rows written). Subsequent calls with the same `url` + `secret` skip both and go straight to pushing. Switching either resets and re-handshakes.
+The first call to `sync()` for a new `url` does `GET /v1/health`; the first call with a new `secret` does an auth probe (an empty `POST /v1/sync/daily_metrics/batch` with `{ rows: [] }` — the server short-circuits, no rows written). Subsequent calls with the same `url` + `secret` skip both and go straight to pushing. Switching either resets and re-handshakes.
 
 ### Concurrency
 
@@ -254,10 +230,10 @@ Calls to `sync()` are serialized inside the client — if you fire two at once, 
 
 Within one `sync()` call:
 
-1. **Deletions phase** — one `POST /v1/sync/{ns}/delete` per non-empty namespace, fanned out via `Promise.allSettled`. If any namespace fails, the others still complete; the thrown `SyncClientError` lists the affected namespaces. If any failed, the upsert phase is skipped.
-2. **Upserts phase** — one `POST /v1/sync/{ns}/batch` per non-empty namespace, again fanned out via `Promise.allSettled` with the same failure semantics.
+1. **Deletions phase** — one `POST /v1/sync/{collection}/delete` per non-empty collection, fanned out via `Promise.allSettled`. If any collection fails, the others still complete; the thrown `SyncClientError` lists the affected collections. If any failed, the upsert phase is skipped.
+2. **Upserts phase** — one `POST /v1/sync/{collection}/batch` per non-empty collection, again fanned out via `Promise.allSettled` with the same failure semantics.
 
-Namespaces with empty/omitted arrays are skipped — no network call is made for them.
+Collections with empty/omitted arrays are skipped — no network call is made for them.
 
 ### Custom fetch
 

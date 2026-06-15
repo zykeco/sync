@@ -66,28 +66,34 @@ All write endpoints take `Authorization: Bearer ${WRITE_SECRET}` and respond wit
 GET /v1/health  →  { ok: true }
 ```
 
-### Per-namespace batch upsert
+### Generic batch upsert
+
+Storage is **schemaless**: every synced entity is a generic envelope stored in one `records`
+table keyed by `(collection, id)`; the domain shape lives entirely in an opaque JSON `payload`.
 
 ```
-POST /v1/sync/daily-metrics/batch
-POST /v1/sync/weekly-metrics/batch
-POST /v1/sync/sleep-sessions/batch
+POST /v1/sync/{collection}/batch
 
-body:  { rows: [...] }         // max 500 daily/weekly, 200 sleep
-reply: { stored: number[], serverNowMs: number }
+body:  { rows: RecordEnvelope[] }   // max 500
+reply: { stored: string[], serverNowMs: number }
 ```
 
-Upserts by `id` (client-generated integer PK) with a **last-write-wins** guard on `updatedAt` — older writes are silently ignored.
+A `RecordEnvelope` is `{ id: string, updatedAt: number, payloadVersion: number, payload: object, attachment?: object | null }`.
+Upserts by `(collection, id)` with a **last-write-wins** guard on `updatedAt` — older writes are
+silently ignored. `attachment` holds an optional heavy secondary blob (e.g. an activity's
+heart-rate samples) and is excluded from list-style MCP reads.
 
-### Per-namespace hard-delete
+Known collections (anything else → 404): `daily_metrics`, `weekly_metrics`, `sleep_sessions`,
+`user_timezones`, `user_profile`, `daily_stress_burden`, `heart_rate_minute`, `hr_zone_history`,
+`activities`.
+
+### Generic hard-delete
 
 ```
-POST /v1/sync/daily-metrics/delete
-POST /v1/sync/weekly-metrics/delete
-POST /v1/sync/sleep-sessions/delete
+POST /v1/sync/{collection}/delete
 
-body:  { ids: number[] }        // max 200
-reply: { deleted: number[], serverNowMs: number }
+body:  { ids: string[] }        // max 500
+reply: { deleted: string[], serverNowMs: number }
 ```
 
 Missing ids are silent successes — safe to retry.
@@ -98,10 +104,10 @@ Missing ids are silent successes — safe to retry.
 POST /v1/sync/wipe
 
 body:  { confirm: "wipe-all-data" }
-reply: { wiped: { dailyMetrics, weeklyMetrics, sleepSessions: number }, serverNowMs }
+reply: { deleted: number, serverNowMs: number }
 ```
 
-Deletes every row across the three sync namespaces (blobs untouched). The literal `confirm` string is enforced at the protocol layer.
+Deletes every record across all collections (blobs untouched). The literal `confirm` string is enforced at the protocol layer.
 
 ## MCP server
 
@@ -158,7 +164,7 @@ When `PUBLIC_URL` is set, it always wins. Without it, the server falls back to `
    - Self-register via `POST /mcp/register`.
    - Open a new tab to `https://YOUR_HOST/mcp/authorize?...`.
 5. **On the consent screen:** verify the "Redirects to" line shows `https://claude.ai/api/mcp/auth_callback`. Paste your `READ_SECRET` into the form and click **Authorize**.
-6. **You're done.** Claude.ai redirects back, exchanges the code for a bearer token, and the connector goes online. The eight read tools (`list_daily_metrics`, `list_sleep_sessions`, `get_user_profile`, …) become available in the chat tool picker.
+6. **You're done.** Claude.ai redirects back, exchanges the code for a bearer token, and the connector goes online. The read tools (`query_collection`, `list_daily_metrics`, `list_sleep_sessions`, `list_activities`, `get_activity`, `get_user_profile`, …) become available in the chat tool picker.
 
 Claude Desktop's "Add custom connector" flow is identical — same form, same URL.
 

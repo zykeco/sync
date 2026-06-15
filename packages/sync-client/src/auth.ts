@@ -1,4 +1,4 @@
-import { DailyMetricsBatchAck } from '@zykeco/sync-protocol';
+import { RecordsBatchAck } from '@zykeco/sync-protocol';
 
 import { fetchJson, type FetchAdapter } from './http.js';
 
@@ -12,8 +12,8 @@ export async function verifyCredential(
   baseUrl: string,
   credential: string,
 ): Promise<void> {
-  await fetchJson(DailyMetricsBatchAck, fetchAdapter, {
-    url: `${baseUrl}/v1/sync/daily-metrics/batch`,
+  await fetchJson(RecordsBatchAck, fetchAdapter, {
+    url: `${baseUrl}/v1/sync/daily_metrics/batch`,
     method: 'POST',
     bearer: credential,
     body: { rows: [] },
