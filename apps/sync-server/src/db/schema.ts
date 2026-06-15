@@ -36,10 +36,12 @@ export const records = sqliteTable(
   }),
 );
 
-// NOTE: the MCP read tools filter/sort on JSON keys via `json_extract`. For the
-// only high-cardinality collections (`heart_rate_minute` ≈ 500k rows/yr,
-// `activities` HR) those reads are accelerated by partial expression indexes
-// declared directly in the migration SQL (`drizzle/0000_*.sql`), because
-// drizzle-kit cannot currently codegen expression indexes correctly. Keep the
-// two in sync if the hot read keys change. Low-cardinality, date-keyed
-// collections stay unindexed — their partitions are tiny.
+// Read-path indexes live in the migration SQL, hand-written, because drizzle-kit
+// cannot codegen `json_extract(...)` expression indexes (it splits the call at
+// the comma). They are composite `(collection, <json key>)` and NOT partial:
+// the MCP queries bind `collection = ?`, and SQLite can't prove a bound
+// parameter satisfies a partial `WHERE collection = '…'` predicate, so a partial
+// index would never be used. A composite index's leading `collection` column
+// handles the equality and the expression column serves the range + ORDER BY.
+// Only the high-cardinality collections (heart_rate_minute, activities) are
+// indexed; see drizzle/0000_*.sql. Keep these in sync if the hot read keys change.
