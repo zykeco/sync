@@ -45,7 +45,7 @@
     "release": "npm publish"
   },
   "dependencies": {
-    "@zykeco/sync-protocol": "^0.7.0"
+    "@zykeco/sync-protocol": "^0.7.1"
   },
   "peerDependencies": {
     "@sinclair/typebox": ">= 0.34.0 < 1.0.0"
@@ -53,7 +53,7 @@
   "devDependencies": {
     "@hono/node-server": "^2.0.2",
     "@sinclair/typebox": "^0.34.49",
-    "hono": "^4.6.0",
+    "hono": "^4.12.25",
     "vitest": "^3.2.0"
   }
 }

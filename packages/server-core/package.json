@@ -44,6 +44,6 @@
     "release": "npm publish"
   },
   "dependencies": {
-    "@zykeco/sync-protocol": "^0.7.0"
+    "@zykeco/sync-protocol": "^0.7.1"
   }
 }
