@@ -10,7 +10,7 @@ export function createRecordsStore(db: Db): RecordsStore {
     async upsertBatch(
       collection: string,
       rows: readonly RecordWrite[],
-      _serverNowMs: number,
+      serverNowMs: number,
     ): Promise<number[]> {
       if (rows.length === 0) return [];
       const values = rows.map((r) => ({
@@ -20,6 +20,7 @@ export function createRecordsStore(db: Db): RecordsStore {
         payloadVersion: r.payloadVersion,
         payload: r.payload,
         attachment: r.attachment ?? null,
+        syncedAt: serverNowMs,
       }));
       // RETURNING reflects rows actually inserted/updated. A row the LWW guard
       // skips (the conflict WHERE is false) is a no-op and is NOT returned, so
@@ -34,6 +35,7 @@ export function createRecordsStore(db: Db): RecordsStore {
             payloadVersion: sql`excluded.payload_version`,
             payload: sql`excluded.payload`,
             attachment: sql`excluded.attachment`,
+            syncedAt: sql`excluded.synced_at`,
           },
           // LWW guard — stale writes (older updatedAt) are ignored.
           where: sql`excluded.updated_at > ${records.updatedAt}`,

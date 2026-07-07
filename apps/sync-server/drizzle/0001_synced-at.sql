@@ -1,0 +1,1 @@
+ALTER TABLE `records` ADD `synced_at` integer DEFAULT 0 NOT NULL;

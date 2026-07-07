@@ -7,8 +7,8 @@ import { RecordId, UnixMs } from './common.js';
  * metrics, activities, sleep sessions, …) travels as a `RecordEnvelope`. Only
  * the fields the server needs for sync mechanics are typed here:
  *
- *   - `id`            stable identity within a collection (string; the server
- *                     is agnostic to whether the client uses ints or uuids).
+ *   - `id`            stable identity within a collection (the client's
+ *                     integer PK, sent as-is; see {@link RecordId}).
  *   - `updatedAt`     drives last-write-wins conflict resolution.
  *   - `payloadVersion` lets the client evolve the payload shape over time.
  *   - `payload`       the domain object — owned entirely by the mobile app.

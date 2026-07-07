@@ -8,8 +8,10 @@ import type { RecordWrite } from '@zykeco/sync-protocol';
  */
 export interface RecordsStore {
   /**
-   * Upserts rows in `collection` by id (LWW on `updatedAt`). Returns the ids
-   * that were stored.
+   * Upserts rows in `collection` by id (LWW on `updatedAt`). Every accepted
+   * row is stamped with `serverNowMs` (its server-received time) so a future
+   * pull path can cursor on server time rather than client clocks. Returns
+   * the ids that were stored.
    */
   upsertBatch(
     collection: string,

@@ -30,6 +30,14 @@ export const records = sqliteTable(
     payloadVersion: integer('payload_version').notNull().default(1),
     payload: text('payload', { mode: 'json' }).notNull(),
     attachment: text('attachment', { mode: 'json' }),
+    // Server-received time (ms), stamped on every accepted write. Client
+    // `updatedAt` can't serve as a pull cursor — a delayed push carrying an
+    // older `updatedAt` would land behind a cursor another device already
+    // advanced past. `0` marks rows written before this column existed.
+    // Physically after `attachment` (ALTER TABLE appends), so point-reads of
+    // this column traverse attachment overflow pages — a future pull cursor
+    // should filter via a `(collection, synced_at)` index, not row scans.
+    syncedAt: integer('synced_at').notNull().default(0),
   },
   (t) => ({
     pk: primaryKey({ columns: [t.collection, t.id] }),

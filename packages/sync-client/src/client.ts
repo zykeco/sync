@@ -56,8 +56,8 @@ export interface SyncClient {
   readonly state: SyncState;
   sync(options?: SyncOptions): Promise<PushResult>;
   /**
-   * Destructive: deletes every row in dailyMetrics, weeklyMetrics, and
-   * sleepSessions on the server. Requires the write secret.
+   * Destructive: deletes every record across all collections on the server.
+   * Requires the write secret.
    */
   wipe(options?: WipeOptions): Promise<WipeResult>;
   /**

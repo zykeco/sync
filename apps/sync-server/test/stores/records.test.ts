@@ -133,3 +133,32 @@ test('wipeAll clears every collection', async () => {
   assert.equal(wipedAll, 3);
   assert.equal((await db.select().from(records)).length, 0);
 });
+
+test('upsertBatch stamps synced_at with the server-received time', async () => {
+  const db = await freshDb();
+  const store = createRecordsStore(db);
+
+  await store.upsertBatch('daily_metrics', [row(1, 1000)], 5_000);
+  let [stored] = await db
+    .select()
+    .from(records)
+    .where(and(eq(records.collection, 'daily_metrics'), eq(records.id, 1)));
+  assert.equal(stored!.syncedAt, 5_000);
+
+  // An accepted update re-stamps synced_at with the newer server time.
+  await store.upsertBatch('daily_metrics', [row(1, 2000)], 6_000);
+  [stored] = await db
+    .select()
+    .from(records)
+    .where(and(eq(records.collection, 'daily_metrics'), eq(records.id, 1)));
+  assert.equal(stored!.syncedAt, 6_000);
+
+  // A stale write the LWW guard skips must NOT bump synced_at — otherwise a
+  // no-op would look like fresh data to a future pull cursor.
+  await store.upsertBatch('daily_metrics', [row(1, 1500)], 7_000);
+  [stored] = await db
+    .select()
+    .from(records)
+    .where(and(eq(records.collection, 'daily_metrics'), eq(records.id, 1)));
+  assert.equal(stored!.syncedAt, 6_000);
+});

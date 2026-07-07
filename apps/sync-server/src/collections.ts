@@ -14,6 +14,7 @@ export const COLLECTIONS = [
   'heart_rate_minute',
   'hr_zone_history',
   'activities',
+  'instant_metrics',
 ] as const;
 
 export type Collection = (typeof COLLECTIONS)[number];
