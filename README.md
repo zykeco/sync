@@ -67,6 +67,21 @@ The canonical data contract. Versioned carefully — every other package pins ag
 - HTTP client code
 - Server runtime code
 
+**One deliberate exception to being schemaless:** `UserProfilePayload` and its
+helpers (`readUserPreferences`, `renderPreferenceInstructions`, `hidesReadyScore`,
+`withoutHiddenScores`). Every other collection's payload is opaque to a server,
+but `user_profile` carries the user's display preferences — units, language, and
+whether they opted out of seeing a composite score — which a server must
+interpret to tell an MCP client how to present the data. Typing it once here is
+what keeps the self-hosted server and the hosted one from drifting.
+
+It is **read-side narrowing only**, never wired into a request validator: every
+collection shares one route and one schema whose `payload` is an open object, so
+a newer client can add a field without 400-ing against an older server. Every
+field is optional, and an absent field narrows to `null` and is omitted from the
+rendered guidance rather than defaulted — asserting "metric" to an imperial user
+is worse than saying nothing.
+
 Published to npm as the public data contract for third-party integrations.
 
 ### `@zykeco/sync-server`
