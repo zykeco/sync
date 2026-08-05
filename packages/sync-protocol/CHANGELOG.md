@@ -1,5 +1,27 @@
 # @zykeco/sync-protocol
 
+## 0.13.0
+
+### Minor Changes
+
+- [#34](https://github.com/zykeco/sync/pull/34) [`69d266f`](https://github.com/zykeco/sync/commit/69d266f2bf9ee58bc21158ce7651cdce94b7b551) Thanks [@ps73](https://github.com/ps73)! - Expose the user's display preferences to MCP clients.
+
+  `user_profile` payloads now carry the preferences the mobile app previously kept
+  on-device only: unit choices (measurement system, energy unit, duration and
+  clock format), app language, week start, and the score display mode — which is
+  how a user opts out of seeing the Ready Score at all.
+
+  `@zykeco/sync-protocol` gains `UserProfilePayload`, `readUserPreferences`,
+  `renderPreferenceInstructions` and `hidesReadyScore`. This is the first typed
+  payload in the package, and it is deliberately **read-side only**: it is not
+  wired into `RecordsBatchWrite`, every field is optional, and an absent field
+  narrows to `null` rather than a default, so an older client is never
+  misrepresented.
+
+  The MCP server returns the preferences on every `tools/call` and in the
+  `initialize` instructions, and withholds `ready_score` rows entirely when the
+  user has hidden that score.
+
 ## 0.12.0
 
 ### Minor Changes
