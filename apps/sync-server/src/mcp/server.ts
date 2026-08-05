@@ -1,5 +1,12 @@
 import { Value } from '@sinclair/typebox/value';
 import type { TSchema } from '@sinclair/typebox';
+import {
+  hasUserPreferences,
+  renderPreferenceInstructions,
+  withoutHiddenScores,
+} from '@zykeco/sync-protocol';
+
+import type { PreferencesResolver } from './preferences.js';
 
 export interface ToolDefinition {
   name: string;
@@ -61,18 +68,41 @@ export interface McpServer {
   listToolNames(): string[];
 }
 
-export function createMcpServer(tools: ToolDefinition[]): McpServer {
+export interface McpServerOptions {
+  /**
+   * Supplies the user's display preferences. Optional so a server can be built
+   * without a database (tests, and any embedder that only wants the dispatch
+   * loop); when omitted, responses look exactly as they did before preferences
+   * existed.
+   */
+  preferences?: PreferencesResolver;
+}
+
+export function createMcpServer(
+  tools: ToolDefinition[],
+  options: McpServerOptions = {},
+): McpServer {
   const toolMap = new Map(tools.map((t) => [t.name, t]));
+  const { preferences } = options;
 
   async function dispatch(req: JsonRpcRequest): Promise<JsonRpcResponse> {
     const id = req.id ?? null;
     switch (req.method) {
-      case 'initialize':
+      case 'initialize': {
+        // `instructions` is delivered once and hosts cache it for the life of
+        // the connection, so a preference changed mid-session never reaches an
+        // already-connected client through here. That is why the per-call block
+        // below is the load-bearing mechanism and this is belt-and-braces —
+        // don't "optimize away" the per-call block on the strength of this one.
+        const prefs = await preferences?.load();
+        const instructions = prefs ? renderPreferenceInstructions(prefs) : '';
         return successResponse(id, {
           protocolVersion: MCP_PROTOCOL_VERSION,
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: MCP_SERVER_NAME, version: '1.0.0' },
+          ...(instructions ? { instructions } : {}),
         });
+      }
       case 'notifications/initialized':
       case 'ping':
         return successResponse(id, {});
@@ -98,10 +128,38 @@ export function createMcpServer(tools: ToolDefinition[]): McpServer {
           return errorResponse(id, ERR_INVALID_PARAMS, detail);
         }
         try {
-          const result = await tool.handler(args);
+          // Preferences are read per call, not per server: this instance is
+          // built once in `mcpRoutes()` and outlives every request, so anything
+          // cached here would be pinned to whatever was true at boot.
+          //
+          // `load()` always resolves — an unsynced or legacy profile comes back
+          // as all-nulls — so gate on `hasUserPreferences` rather than on the
+          // resolver being present. Attaching an all-null object would tell a
+          // client "preferences: none of them" instead of staying silent.
+          const loaded = await preferences?.load();
+          const prefs = loaded && hasUserPreferences(loaded) ? loaded : null;
+          const raw = await tool.handler(args);
+          const result = prefs ? withoutHiddenScores(raw, prefs) : raw;
+          const guidance = prefs ? renderPreferenceInstructions(prefs) : '';
+
+          // The two surfaces deliberately diverge from here on: `content[0]`
+          // is the tool result alone, `structuredContent` is that result plus
+          // `userPreferences`. They used to be identical — `content[0].text`
+          // was exactly `JSON.stringify(structuredContent)` — so folding the
+          // block into `result` would serialize it into both and bill the
+          // client for it twice. Splitting it means a host reading either
+          // surface gets the preferences exactly once. (No tool declares an
+          // `outputSchema`, so a host is free to ignore `structuredContent`
+          // entirely, which is why the prose has to be in `content` at all.)
           return successResponse(id, {
-            content: [{ type: 'text', text: JSON.stringify(result) }],
-            structuredContent: result,
+            content: [
+              { type: 'text', text: JSON.stringify(result) },
+              ...(guidance ? [{ type: 'text', text: guidance }] : []),
+            ],
+            structuredContent:
+              prefs && result && typeof result === 'object' && !Array.isArray(result)
+                ? { ...result, userPreferences: prefs }
+                : result,
             isError: false,
           });
         } catch (err) {

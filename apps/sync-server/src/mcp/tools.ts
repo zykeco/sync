@@ -1,10 +1,12 @@
 import { Type } from '@sinclair/typebox';
+import { hasUserPreferences, renderPreferenceInstructions } from '@zykeco/sync-protocol';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 
 import { COLLECTIONS } from '../collections.js';
 import type { Db } from '../db/client.js';
 import { records } from '../db/schema.js';
 import { inferValueType } from './metric-types.js';
+import type { PreferencesResolver } from './preferences.js';
 import type { ToolDefinition } from './server.js';
 import type { TimezoneResolver } from './timezones.js';
 import { formatHmsFromSeconds, formatTzIso } from './transforms.js';
@@ -79,7 +81,11 @@ function flatten(r: RecordRow): Record<string, unknown> {
   return { id: r.id, ...p };
 }
 
-export function buildTools(db: Db, tz: TimezoneResolver): ToolDefinition[] {
+export function buildTools(
+  db: Db,
+  tz: TimezoneResolver,
+  preferences: PreferencesResolver,
+): ToolDefinition[] {
   return [
     {
       name: 'query_collection',
@@ -174,11 +180,37 @@ export function buildTools(db: Db, tz: TimezoneResolver): ToolDefinition[] {
 
     {
       name: 'get_user_profile',
-      description: 'Return the singleton user profile record, or null if none has been synced.',
+      description:
+        'Return the singleton user profile record, or null if none has been synced. Includes the raw display-preference fields; use get_user_preferences for the normalized view.',
       inputSchema: Type.Object({}, { additionalProperties: false }),
       async handler() {
         const rows = await selectRecords(db).where(scoped('user_profile')).limit(1);
         return { profile: rows[0] ? flatten(rows[0]) : null };
+      },
+    },
+
+    {
+      name: 'get_user_preferences',
+      description:
+        "The user's display preferences — units to convert to, app language, week start, and how (or whether) composite scores may be shown — plus the guidance text derived from them. These are also attached to every tool result; call this to re-read them after the user changes a setting mid-session.",
+      inputSchema: Type.Object({}, { additionalProperties: false }),
+      async handler() {
+        const prefs = await preferences.load();
+        return {
+          // `rawUnits` is deliberately omitted: `'default'` is only meaningful
+          // to the device that wrote it, and `units` already holds the resolved
+          // value. Callers wanting the literal choice can read the profile.
+          preferences: {
+            units: prefs.units,
+            weekStartsOn: prefs.weekStartsOn,
+            scoreDisplayMode: prefs.scoreDisplayMode,
+            language: prefs.language,
+            regionLocale: prefs.regionLocale,
+            pinnedMetrics: prefs.pinnedMetrics,
+          },
+          synced: hasUserPreferences(prefs),
+          instructions: renderPreferenceInstructions(prefs),
+        };
       },
     },
 

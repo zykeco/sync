@@ -401,11 +401,12 @@ describe('MCP HTTP integration', () => {
     assert.ok((body.result as Record<string, unknown>).protocolVersion);
   });
 
-  it('tools/list returns all 11 tools', async () => {
+  it('tools/list returns all 12 tools', async () => {
     const { body } = await callMcp(ctx.url, token, 'tools/list');
     const { tools } = body.result as { tools: { name: string }[] };
     assert.deepEqual(tools.map((t) => t.name).sort(), [
       'get_activity',
+      'get_user_preferences',
       'get_user_profile',
       'list_activities',
       'list_daily_metrics',
