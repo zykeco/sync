@@ -2,6 +2,7 @@ import { Type } from '@sinclair/typebox';
 import {
   createLogDefinitionIndex,
   hasUserPreferences,
+  type LogDefinitionRead,
   readLogDefinitions,
   readLogEntry,
   renderPreferenceInstructions,
@@ -477,7 +478,7 @@ export function buildTools(
     {
       name: 'list_log_entries',
       description:
-        "List Daily Log entries — the things a user logged for a given day (medication, supplements, illness, a late meal, ...). `isoDate` is the day an entry is attributed to; `recordedAt`/`recordedAtTz` is when it was actually typed, so a backdated entry differs. `definitionId` is either a shipped catalog slug, which is self-descriptive (e.g. `magnesium`), or a user-created `usr_...` id. `definitionLabel` and `definitionFields` carry the user's own wording and field metadata when they authored or renamed that definition; both are null for an untouched catalog entry, whose wording ships inside the app and never reaches the server. A `values` entry is keyed by field id — read its unit and kind from the matching `definitionFields` entry, and a `select` value is that field's stable option `value`, resolved to text through its `options`. When `definitionFields` is null the unit is genuinely unknown to this server: say so rather than assuming one, because guessing milligrams on a medication is worse than admitting the gap. Ordered by day descending.",
+        "List Daily Log entries — the things a user logged for a given day (medication, supplements, illness, a late meal, ...). `isoDate` is the day an entry is attributed to; `recordedAt`/`recordedAtTz` is when it was actually typed, so a backdated entry differs. `definitionId` is either a shipped catalog slug, which is self-descriptive (e.g. `magnesium`), or a user-created `usr_...` id, whose wording appears as `definitionLabel`. Field metadata is returned once in the sibling `definitions` map, keyed by `definitionId` rather than repeated on every row: look a row's `definitionId` up there to learn each value's unit and kind, and to resolve a `select` value, which is stored as that field's stable option `value`, to text through its `options`. A `definitionId` missing from that map is the normal case for an untouched catalog entry, whose wording ships inside the app and never reaches the server — the unit is then genuinely unknown here, so say so rather than assuming one, because guessing milligrams on a medication is worse than admitting the gap. Ordered by day descending.",
       inputSchema: Type.Object(
         {
           isoDateFrom: Type.Optional(IsoDate),
@@ -498,8 +499,8 @@ export function buildTools(
         // the same for every row, but a 500-row page against a user with a long
         // definition list paid the linear `.find()` 500 times over. The index
         // also hands back the whole definition instead of just its label, which
-        // is what lets each row carry the field metadata below.
-        const definitions = createLogDefinitionIndex(await loadLogDefinitions(db));
+        // is what lets the metadata map below be filled as the rows are mapped.
+        const definitionIndex = createLogDefinitionIndex(await loadLogDefinitions(db));
         const isoDate = jx('isoDate');
         const recordedAt = jx('recordedAt');
         const rows = await selectRecords(db)
@@ -513,29 +514,74 @@ export function buildTools(
           )
           .orderBy(sql`${isoDate} desc`, sql`${recordedAt} desc`)
           .limit(applyLimit(args.limit));
-        return {
-          rows: rows.map((r) => {
-            const flat = flatten(r);
-            const entry = readLogEntry(r.payload);
-            const definition = entry ? definitions.get(entry.definitionId) : undefined;
-            return {
-              ...flat,
-              values: entry?.values ?? {},
-              recordedAtTz: entry?.recordedAt != null ? tzIso(tz, entry.recordedAt) : null,
-              // Both null for an untouched catalog entry, and that is the normal
-              // case rather than a miss: nothing about such a definition is user
-              // data, so nothing about it was ever projected onto the profile.
-              // `values` alone is unsafe to interpret — a bare `{ dose: 1000 }`
-              // does not say milligrams — so the fields travel with the row when
-              // the server has them, and a null says "this server cannot tell
-              // you", never "this field has no unit". `fields` is null on its own
-              // account too, for an override that inherits the catalog's fields;
-              // both nulls mean the same thing to a reader, so they collapse.
-              definitionLabel: definition?.label ?? null,
-              definitionFields: definition?.fields ?? null,
+
+        // Field metadata is returned once, keyed by definition id, instead of
+        // being copied onto every row. A 100-row page naming a single definition
+        // used to serialise that definition's fields — select options included —
+        // 100 times over, and the MCP server emits every result through both the
+        // textual and the structured surface, so the duplication was paid for
+        // twice on the way out. To an LLM client that is pure token cost buying
+        // nothing: the second copy says exactly what the first one said.
+        //
+        // Filled while mapping the rows, so it carries only what the returned
+        // page actually references and only what this server holds at all.
+        // Dumping the whole profile instead would trade one kind of waste for
+        // another — a user who tracks forty things and asks about one day has no
+        // use for the thirty-nine they did not log.
+        const definitions: Record<string, Pick<LogDefinitionRead, 'label' | 'fields'>> = {};
+
+        const decorated = rows.flatMap((r) => {
+          const entry = readLogEntry(r.payload);
+          // A row the narrowing rejected is dropped rather than emitted. It has
+          // no identity to present: without a `definitionId` it names nothing,
+          // and without a day-shaped `isoDate` it belongs to no day, so it can
+          // be neither attributed nor ordered. Emitting it anyway would be worse
+          // than useless — `flatten` lifts the RAW payload, so the row would
+          // carry the very `2026-9-1` the shape check rejected and hand it to a
+          // reader as a genuine day, which is the one thing that check exists to
+          // stop. Dropping is what that `null` already means.
+          //
+          // The drop happens after `LIMIT`, so a corrupt row leaves the page one
+          // row short instead of back-filled from the row behind it. That is the
+          // right trade for a corruption path nobody should ever reach: topping
+          // the page back up would cost every healthy call a second query, all to
+          // rescue a row that should not exist.
+          if (entry === null) return [];
+
+          const definition = definitionIndex.get(entry.definitionId);
+          if (definition) {
+            // `fields` can still be null in here, on its own account, for an
+            // override that inherits the catalog's fields. So a present entry
+            // with `fields: null` and an absent entry say the same thing to a
+            // reader — "this server cannot tell you the unit" — and neither one
+            // ever means "this field has no unit".
+            definitions[entry.definitionId] = {
+              label: definition.label,
+              fields: definition.fields,
             };
-          }),
-        };
+          }
+
+          // `...flat` survives the filter deliberately: `flatten` lifts payload
+          // keys this build does not know about, and the payload schema is open
+          // on purpose, so a field a newer app adds reaches the reader without a
+          // server release. `entry` is the gate on the row, never its rebuild.
+          return [
+            {
+              ...flatten(r),
+              values: entry.values,
+              recordedAtTz: entry.recordedAt !== null ? tzIso(tz, entry.recordedAt) : null,
+              // The label stays inline even though `definitions` carries it too:
+              // it is one short string, and it is what lets a row answer "what
+              // did I log" on its own, which is what most pages are read for.
+              // Null for an untouched catalog entry, and that is the normal case
+              // rather than a miss — nothing about such a definition is user
+              // data, so nothing about it was ever projected onto the profile.
+              definitionLabel: definition?.label ?? null,
+            },
+          ];
+        });
+
+        return { rows: decorated, definitions };
       },
     },
 

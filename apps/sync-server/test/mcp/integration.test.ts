@@ -231,12 +231,23 @@ async function seed(ctx: TestContext): Promise<void> {
     attachment: { heartRate: [120, 130, 140] },
   });
 
-  // Two Daily Log entries on different days. The later one names a definition
-  // the user authored, so its label and fields resolve off the profile; it also
-  // stores `sideEffects` as the bare option key `nausea`, which is all an entry
-  // ever holds for a `select`. The earlier one names a catalog slug that never
-  // travels and carries its `values` as the raw JSON *string* SQLite holds,
-  // which the read is expected to tolerate.
+  // Five Daily Log entries: three a reader can present, two it must refuse.
+  //
+  // 800 names a definition the user authored, so its label and fields resolve
+  // off the profile; it also stores `sideEffects` as the bare option key
+  // `nausea`, which is all an entry ever holds for a `select`. 801 names a
+  // catalog slug that never travels and carries its `values` as the raw JSON
+  // *string* SQLite holds, which the read is expected to tolerate. 802 names the
+  // same authored definition as 800 — two rows against one definition is what
+  // makes "the metadata is serialised once, not per row" a testable claim.
+  //
+  // 803 and 804 are the two ways a stored row loses its identity: an `isoDate`
+  // that is not shaped like a day, and a missing `definitionId`. They sit in the
+  // seed rather than in one test because every list assertion in the file should
+  // be standing on a filtered page. 803's `2024-5-19` is the nastier half: it
+  // sorts ABOVE every well-formed day here, since SQLite compares the strings
+  // character by character and `5` beats `0`, so a row that slipped through the
+  // narrowing would lead the page and be read as the newest entry the user made.
   await ctx.db.insert(records).values([
     rec('log_entries', 800, {
       definitionId: 'usr_sertraline',
@@ -255,6 +266,34 @@ async function seed(ctx: TestContext): Promise<void> {
       source: 'user',
       createdAt: 0,
       updatedAt: 11,
+    }),
+    rec('log_entries', 802, {
+      definitionId: 'usr_sertraline',
+      isoDate: '2024-05-17',
+      recordedAt: Date.UTC(2024, 4, 17, 7, 15, 0), // → +02:00 → 09:15:00
+      values: { dose: 25 },
+      source: 'user',
+      createdAt: 0,
+      updatedAt: 12,
+    }),
+    rec('log_entries', 803, {
+      definitionId: 'usr_sertraline',
+      isoDate: '2024-5-19', // not a day: single-digit month and day
+      recordedAt: Date.UTC(2024, 4, 19, 6, 0, 0),
+      values: { dose: 10 },
+      source: 'user',
+      createdAt: 0,
+      updatedAt: 13,
+    }),
+    rec('log_entries', 804, {
+      // No `definitionId` at all, so the row names nothing a reader could
+      // attribute it to — the other half of what `readLogEntry` refuses.
+      isoDate: '2024-05-17',
+      recordedAt: Date.UTC(2024, 4, 17, 6, 0, 0),
+      values: { count: 1 },
+      source: 'user',
+      createdAt: 0,
+      updatedAt: 14,
     }),
   ]);
 }
@@ -277,19 +316,32 @@ interface LogEntryRow {
   values: Record<string, number | string>;
   recordedAtTz: string | null;
   definitionLabel: string | null;
-  definitionFields: LogFieldRead[] | null;
+}
+
+/**
+ * The whole tool result, not just its rows.
+ *
+ * Field metadata now travels once in a sibling map keyed by `definitionId`
+ * instead of on every row, so a test that wants a unit has to look it up exactly
+ * the way a client does. Returning the envelope rather than the rows is what
+ * keeps that lookup honest — a helper that unwrapped `rows` would let the
+ * assertions quietly reach for a shape the tool no longer emits.
+ */
+interface LogEntriesResult {
+  rows: LogEntryRow[];
+  definitions: Record<string, { label: string | null; fields: LogFieldRead[] | null }>;
 }
 
 async function listLogEntries(
   ctx: TestContext,
   token: string,
   args: Record<string, unknown> = {},
-): Promise<LogEntryRow[]> {
+): Promise<LogEntriesResult> {
   const { body } = await callMcp(ctx.url, token, 'tools/call', {
     name: 'list_log_entries',
     arguments: args,
   });
-  return (toolResult(body).structuredContent as { rows: LogEntryRow[] }).rows;
+  return toolResult(body).structuredContent as LogEntriesResult;
 }
 
 describe('MCP HTTP integration', () => {
@@ -686,17 +738,34 @@ describe('MCP HTTP integration', () => {
   });
 
   it('list_log_entries orders by day descending and decorates recordedAtTz', async () => {
-    const rows = await listLogEntries(ctx, token);
+    const { rows } = await listLogEntries(ctx, token);
     assert.deepEqual(
       rows.map((r) => r.isoDate),
-      ['2024-05-19', '2024-05-18'],
+      ['2024-05-19', '2024-05-18', '2024-05-17'],
     );
     assert.equal(rows[0]!.recordedAtTz, '2024-05-19T20:30:00+02:00');
     assert.equal(rows[1]!.recordedAtTz, '2024-05-18T22:00:00+02:00');
   });
 
+  it('list_log_entries drops a stored row its own narrowing rejected', async () => {
+    const { rows } = await listLogEntries(ctx, token);
+    // 803 (`2024-5-19`) and 804 (no `definitionId`) are both selected by the
+    // query and both refused by `readLogEntry`. Dropping them is the point: the
+    // row builder lifts the RAW payload, so a row kept here would arrive still
+    // carrying the very `2024-5-19` that got it rejected — leading the page,
+    // since that string sorts above every real day, and read as the newest thing
+    // the user logged. A row with no identity cannot be attributed, cannot be
+    // ordered and cannot honestly be shown, so it is not shown.
+    assert.deepEqual(
+      rows.map((r) => r.id),
+      [800, 801, 802],
+    );
+    assert.ok(!rows.some((r) => r.isoDate === '2024-5-19'));
+    assert.ok(rows.every((r) => typeof r.definitionId === 'string' && r.definitionId.length > 0));
+  });
+
   it('list_log_entries resolves definitionLabel only for authored definitions', async () => {
-    const rows = await listLogEntries(ctx, token);
+    const { rows } = await listLogEntries(ctx, token);
     assert.equal(rows[0]!.definitionLabel, 'Sertraline 50 mg');
     // An untouched catalog entry is deliberately absent from the profile, so
     // `null` is the answer rather than a miss: its wording is translated content
@@ -705,8 +774,8 @@ describe('MCP HTTP integration', () => {
   });
 
   it('list_log_entries returns the definition fields that make `values` readable', async () => {
-    const rows = await listLogEntries(ctx, token);
-    const dose = rows[0]!.definitionFields?.find((f) => f.id === 'dose');
+    const { rows, definitions } = await listLogEntries(ctx, token);
+    const dose = definitions[rows[0]!.definitionId]?.fields?.find((f) => f.id === 'dose');
     // The unit is the whole point of carrying this: `{ dose: 50 }` on its own is
     // a number a reader would have to guess at, and guessing milligrams on a
     // medication is exactly the failure the metadata exists to prevent.
@@ -715,19 +784,50 @@ describe('MCP HTTP integration', () => {
     assert.equal(dose?.label, 'Dose');
   });
 
-  it('list_log_entries returns null definitionFields for an untouched catalog entry', async () => {
-    const rows = await listLogEntries(ctx, token);
-    // Both nulls for the same reason the label is null: a catalog definition the
-    // user never re-worded is deliberately never projected, so the server holds
-    // no fields for it either. That null means "this server cannot tell you the
-    // unit" — something a reader has to say out loud rather than fill in.
+  it('list_log_entries omits an untouched catalog entry from the definitions map', async () => {
+    const { rows, definitions } = await listLogEntries(ctx, token);
+    // The row still comes back — the entry is real user data — but nothing about
+    // its definition does, for the same reason the label is null: a catalog
+    // definition the user never re-worded is deliberately never projected, so
+    // the server holds no fields for it either. An absent key is therefore the
+    // normal case rather than a miss, and it means "this server cannot tell you
+    // the unit" — something a reader has to say out loud rather than fill in.
+    assert.equal(rows[1]!.definitionId, 'magnesium');
     assert.equal(rows[1]!.definitionLabel, null);
-    assert.equal(rows[1]!.definitionFields, null);
+    assert.equal(definitions.magnesium, undefined);
+  });
+
+  it('list_log_entries returns each definition once rather than once per row', async () => {
+    const { rows, definitions } = await listLogEntries(ctx, token, {
+      definitionId: 'usr_sertraline',
+    });
+    // Two rows, one definition. Keying the metadata by id is what makes the
+    // duplication impossible rather than merely unlikely: the fields and their
+    // select options are serialised once however long the page grows, and the
+    // MCP server would otherwise have paid for every copy twice over, once
+    // through the textual surface and once through the structured one.
+    assert.deepEqual(
+      rows.map((r) => r.id),
+      [800, 802],
+    );
+    assert.deepEqual(Object.keys(definitions), ['usr_sertraline']);
+    assert.equal(definitions.usr_sertraline?.label, 'Sertraline 50 mg');
+    assert.deepEqual(
+      definitions.usr_sertraline?.fields?.map((f) => f.id),
+      ['dose', 'sideEffects'],
+    );
+    // Gone from the row, not just unread: a row still carrying its own copy
+    // would keep paying exactly the cost the map exists to remove.
+    for (const row of rows) {
+      assert.ok(!Object.hasOwn(row, 'definitionFields'));
+    }
   });
 
   it('list_log_entries carries the options that resolve a stored select key', async () => {
-    const rows = await listLogEntries(ctx, token);
-    const sideEffects = rows[0]!.definitionFields?.find((f) => f.id === 'sideEffects');
+    const { rows, definitions } = await listLogEntries(ctx, token);
+    const sideEffects = definitions[rows[0]!.definitionId]?.fields?.find(
+      (f) => f.id === 'sideEffects',
+    );
     assert.equal(sideEffects?.kind, 'select');
     assert.deepEqual(sideEffects?.options, [
       { value: 'none', label: 'None' },
@@ -740,27 +840,33 @@ describe('MCP HTTP integration', () => {
   });
 
   it('list_log_entries normalises a string `values` column into an object', async () => {
-    const rows = await listLogEntries(ctx, token);
+    const { rows } = await listLogEntries(ctx, token);
     assert.deepEqual(rows[0]!.values, { dose: 50, sideEffects: 'nausea' });
     assert.deepEqual(rows[1]!.values, { count: 2 });
   });
 
   it('list_log_entries filters by definitionId', async () => {
-    const rows = await listLogEntries(ctx, token, { definitionId: 'usr_sertraline' });
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0]!.id, 800);
+    const { rows } = await listLogEntries(ctx, token, { definitionId: 'usr_sertraline' });
+    // 803 names this definition too and is dropped on the way out, so the filter
+    // narrowing to a single definition does not narrow past the shape check.
+    assert.deepEqual(
+      rows.map((r) => r.id),
+      [800, 802],
+    );
   });
 
   it('list_log_entries filters by day range', async () => {
-    const from = await listLogEntries(ctx, token, { isoDateFrom: '2024-05-19' });
+    // `2024-5-19` compares greater than `2024-05-19`, so 803 is inside this
+    // window as far as SQLite is concerned and is refused afterwards instead.
+    const { rows: from } = await listLogEntries(ctx, token, { isoDateFrom: '2024-05-19' });
     assert.deepEqual(
       from.map((r) => r.id),
       [800],
     );
-    const to = await listLogEntries(ctx, token, { isoDateTo: '2024-05-18' });
+    const { rows: to } = await listLogEntries(ctx, token, { isoDateTo: '2024-05-18' });
     assert.deepEqual(
       to.map((r) => r.id),
-      [801],
+      [801, 802],
     );
   });
 
