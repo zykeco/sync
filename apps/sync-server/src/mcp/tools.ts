@@ -1,5 +1,12 @@
 import { Type } from '@sinclair/typebox';
-import { hasUserPreferences, renderPreferenceInstructions } from '@zykeco/sync-protocol';
+import {
+  hasUserPreferences,
+  readLogDefinitions,
+  readLogEntry,
+  renderPreferenceInstructions,
+  resolveLogDefinitionLabel,
+  type UserLogDefinitions,
+} from '@zykeco/sync-protocol';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 
 import { COLLECTIONS } from '../collections.js';
@@ -468,6 +475,57 @@ export function buildTools(
     },
 
     {
+      name: 'list_log_entries',
+      description:
+        "List Daily Log entries — the things a user logged for a given day (medication, supplements, illness, a late meal, ...). `isoDate` is the day an entry is attributed to; `recordedAt`/`recordedAtTz` is when it was actually typed, so a backdated entry differs. `definitionId` is either a shipped catalog slug, which is self-descriptive (e.g. `magnesium`), or a user-created `usr_...` id; `definitionLabel` carries the user's own wording when they authored or renamed that definition, and is null for an untouched catalog entry. Ordered by day descending.",
+      inputSchema: Type.Object(
+        {
+          isoDateFrom: Type.Optional(IsoDate),
+          isoDateTo: Type.Optional(IsoDate),
+          definitionId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+          limit: Limit,
+        },
+        { additionalProperties: false },
+      ),
+      async handler(args: {
+        isoDateFrom?: string;
+        isoDateTo?: string;
+        definitionId?: string;
+        limit?: number;
+      }) {
+        await tz.reload();
+        const definitions = await loadLogDefinitions(db);
+        const isoDate = jx('isoDate');
+        const recordedAt = jx('recordedAt');
+        const rows = await selectRecords(db)
+          .where(
+            scoped(
+              'log_entries',
+              args.isoDateFrom ? sql`${isoDate} >= ${args.isoDateFrom}` : undefined,
+              args.isoDateTo ? sql`${isoDate} <= ${args.isoDateTo}` : undefined,
+              args.definitionId ? sql`${jx('definitionId')} = ${args.definitionId}` : undefined,
+            ),
+          )
+          .orderBy(sql`${isoDate} desc`, sql`${recordedAt} desc`)
+          .limit(applyLimit(args.limit));
+        return {
+          rows: rows.map((r) => {
+            const flat = flatten(r);
+            const entry = readLogEntry(r.payload);
+            return {
+              ...flat,
+              values: entry?.values ?? {},
+              recordedAtTz: entry?.recordedAt != null ? tzIso(tz, entry.recordedAt) : null,
+              definitionLabel: entry
+                ? resolveLogDefinitionLabel(entry.definitionId, definitions)
+                : null,
+            };
+          }),
+        };
+      },
+    },
+
+    {
       name: 'get_activity',
       description:
         'Return a single activity by id, including its heart-rate samples (the `attachment`).',
@@ -493,6 +551,24 @@ export function buildTools(
       },
     },
   ];
+}
+
+/**
+ * Read the user's authored Daily Log definitions off the singleton `user_profile`
+ * record. Uncached for the same reason as `createPreferencesResolver`: one indexed
+ * row read per call is cheap, and a cache built once at boot would never see a
+ * definition the user renamed afterwards.
+ *
+ * Only user-authored definitions are ever projected onto the profile, so a lookup
+ * that misses is the normal case for a shipped catalog slug, not an error.
+ */
+async function loadLogDefinitions(db: Db): Promise<UserLogDefinitions> {
+  const rows = await db
+    .select({ payload: records.payload })
+    .from(records)
+    .where(eq(records.collection, 'user_profile'))
+    .limit(1);
+  return readLogDefinitions(rows[0]?.payload);
 }
 
 /**

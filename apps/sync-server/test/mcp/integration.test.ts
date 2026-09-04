@@ -7,6 +7,31 @@ import { callMcp, obtainToken, startTestApp, type TestContext } from '../helpers
 const TZ_BERLIN_WINTER = 60;
 const TZ_BERLIN_SUMMER = 120;
 
+/**
+ * The Daily Log's configuration exactly as the app projects it onto the profile:
+ * a JSON *string* whose `fields` entry is a second JSON string nested inside it.
+ * Only user-authored definitions travel, so `magnesium` — a shipped catalog
+ * entry the user favourited but never re-worded — appears in the favourites list
+ * with no definition body of its own.
+ */
+const CUSTOM_LOG_DEFINITIONS = JSON.stringify([
+  {
+    id: 'usr_sertraline',
+    source: 'user',
+    label: 'Sertraline 50 mg',
+    category: 'medication',
+    fields: JSON.stringify([
+      { id: 'dose', kind: 'dose', label: { kind: 'text', text: 'Dose' }, unit: 'mg' },
+    ]),
+    affectsBaseline: 0,
+    favoriteOrder: 0,
+    archivedAt: null,
+    createdAt: Date.UTC(2024, 0, 1),
+    updatedAt: Date.UTC(2024, 0, 1),
+  },
+]);
+const FAVORITE_LOG_DEFINITIONS = JSON.stringify(['usr_sertraline', 'magnesium']);
+
 /** Insert one generic record, lifting the domain object into `payload`. */
 function rec(collection: string, id: number, payload: Record<string, unknown>) {
   return {
@@ -46,6 +71,11 @@ async function seed(ctx: TestContext): Promise<void> {
       vo2Max: 45,
       trainingBackground: 'regular',
       sleepGoalMinutes: 480,
+      // The Daily Log's configuration rides the profile as two JSON *strings*,
+      // exactly as the app projects them — `fields` is a second string nested
+      // inside the first, which is what `readLogDefinitions` has to unwrap.
+      customLogDefinitions: CUSTOM_LOG_DEFINITIONS,
+      favoriteLogDefinitions: FAVORITE_LOG_DEFINITIONS,
       createdAt: Date.UTC(2024, 0, 1),
       updatedAt: Date.UTC(2024, 0, 1),
     }),
@@ -185,6 +215,31 @@ async function seed(ctx: TestContext): Promise<void> {
     },
     attachment: { heartRate: [120, 130, 140] },
   });
+
+  // Two Daily Log entries on different days. The later one names a definition
+  // the user authored, so its label resolves off the profile; the earlier one
+  // names a catalog slug that never travels and carries its `values` as the raw
+  // JSON *string* SQLite holds, which the read is expected to tolerate.
+  await ctx.db.insert(records).values([
+    rec('log_entries', 800, {
+      definitionId: 'usr_sertraline',
+      isoDate: '2024-05-19',
+      recordedAt: Date.UTC(2024, 4, 19, 18, 30, 0), // → +02:00 → 20:30:00
+      values: { dose: 50 },
+      source: 'user',
+      createdAt: 0,
+      updatedAt: 10,
+    }),
+    rec('log_entries', 801, {
+      definitionId: 'magnesium',
+      isoDate: '2024-05-18',
+      recordedAt: Date.UTC(2024, 4, 18, 20, 0, 0), // → +02:00 → 22:00:00
+      values: '{"count":2}',
+      source: 'user',
+      createdAt: 0,
+      updatedAt: 11,
+    }),
+  ]);
 }
 
 interface ToolCallResult {
@@ -195,6 +250,28 @@ function toolResult(body: Record<string, unknown>): ToolCallResult {
   const result = body.result as ToolCallResult;
   assert.ok(result, 'expected jsonrpc result');
   return result;
+}
+
+/** The decorated shape `list_log_entries` returns — several assertions read it. */
+interface LogEntryRow {
+  id: number;
+  definitionId: string;
+  isoDate: string;
+  values: Record<string, number | string>;
+  recordedAtTz: string | null;
+  definitionLabel: string | null;
+}
+
+async function listLogEntries(
+  ctx: TestContext,
+  token: string,
+  args: Record<string, unknown> = {},
+): Promise<LogEntryRow[]> {
+  const { body } = await callMcp(ctx.url, token, 'tools/call', {
+    name: 'list_log_entries',
+    arguments: args,
+  });
+  return (toolResult(body).structuredContent as { rows: LogEntryRow[] }).rows;
 }
 
 describe('MCP HTTP integration', () => {
@@ -401,7 +478,7 @@ describe('MCP HTTP integration', () => {
     assert.ok((body.result as Record<string, unknown>).protocolVersion);
   });
 
-  it('tools/list returns all 12 tools', async () => {
+  it('tools/list returns all 13 tools', async () => {
     const { body } = await callMcp(ctx.url, token, 'tools/list');
     const { tools } = body.result as { tools: { name: string }[] };
     assert.deepEqual(tools.map((t) => t.name).sort(), [
@@ -413,6 +490,7 @@ describe('MCP HTTP integration', () => {
       'list_daily_stress_burden',
       'list_heart_rate_minute',
       'list_hr_zone_history',
+      'list_log_entries',
       'list_sleep_sessions',
       'list_user_timezones',
       'list_weekly_metrics',
@@ -474,6 +552,22 @@ describe('MCP HTTP integration', () => {
     const profile = (toolResult(body).structuredContent as { profile: { name: string } | null })
       .profile;
     assert.equal(profile?.name, 'Test User');
+  });
+
+  it('get_user_profile passes the Daily Log columns through as raw JSON strings', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'get_user_profile',
+      arguments: {},
+    });
+    const profile = (
+      toolResult(body).structuredContent as {
+        profile: { customLogDefinitions: string; favoriteLogDefinitions: string } | null;
+      }
+    ).profile;
+    // The profile tool lifts the payload verbatim; unwrapping those two strings
+    // is `readLogDefinitions`' job, and only `list_log_entries` needs it done.
+    assert.equal(profile?.customLogDefinitions, CUSTOM_LOG_DEFINITIONS);
+    assert.equal(profile?.favoriteLogDefinitions, FAVORITE_LOG_DEFINITIONS);
   });
 
   it('list_daily_metrics annotates valueType', async () => {
@@ -571,6 +665,63 @@ describe('MCP HTTP integration', () => {
     });
     const rows = (toolResult(body).structuredContent as { rows: unknown[] }).rows;
     assert.equal(rows.length, 1);
+  });
+
+  it('list_log_entries orders by day descending and decorates recordedAtTz', async () => {
+    const rows = await listLogEntries(ctx, token);
+    assert.deepEqual(
+      rows.map((r) => r.isoDate),
+      ['2024-05-19', '2024-05-18'],
+    );
+    assert.equal(rows[0]!.recordedAtTz, '2024-05-19T20:30:00+02:00');
+    assert.equal(rows[1]!.recordedAtTz, '2024-05-18T22:00:00+02:00');
+  });
+
+  it('list_log_entries resolves definitionLabel only for authored definitions', async () => {
+    const rows = await listLogEntries(ctx, token);
+    assert.equal(rows[0]!.definitionLabel, 'Sertraline 50 mg');
+    // An untouched catalog entry is deliberately absent from the profile, so
+    // `null` is the answer rather than a miss: its wording is translated content
+    // the server never sees, and the slug itself already says what it is.
+    assert.equal(rows[1]!.definitionLabel, null);
+  });
+
+  it('list_log_entries normalises a string `values` column into an object', async () => {
+    const rows = await listLogEntries(ctx, token);
+    assert.deepEqual(rows[0]!.values, { dose: 50 });
+    assert.deepEqual(rows[1]!.values, { count: 2 });
+  });
+
+  it('list_log_entries filters by definitionId', async () => {
+    const rows = await listLogEntries(ctx, token, { definitionId: 'usr_sertraline' });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.id, 800);
+  });
+
+  it('list_log_entries filters by day range', async () => {
+    const from = await listLogEntries(ctx, token, { isoDateFrom: '2024-05-19' });
+    assert.deepEqual(
+      from.map((r) => r.id),
+      [800],
+    );
+    const to = await listLogEntries(ctx, token, { isoDateTo: '2024-05-18' });
+    assert.deepEqual(
+      to.map((r) => r.id),
+      [801],
+    );
+  });
+
+  it('query_collection accepts the log_entries collection', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'query_collection',
+      arguments: {
+        collection: 'log_entries',
+        filters: [{ key: 'definitionId', op: 'eq', value: 'magnesium' }],
+      },
+    });
+    const rows = (toolResult(body).structuredContent as { rows: { isoDate: string }[] }).rows;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.isoDate, '2024-05-18');
   });
 
   it('invalid tool args return JSON-RPC invalid_params', async () => {
