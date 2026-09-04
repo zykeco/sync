@@ -942,3 +942,88 @@ describe('MCP HTTP integration', () => {
     }
   });
 });
+
+/**
+ * A store of its own, because both cases need `log_entries` rows and a profile
+ * the shared fixture deliberately does not have — and adding them there would
+ * renumber the pages every other Daily Log test asserts on.
+ */
+describe('MCP list_log_entries — hostile and malformed payloads', () => {
+  let ctx: TestContext;
+  let token: string;
+
+  before(async () => {
+    ctx = await startTestApp();
+    await ctx.db.insert(records).values([
+      rec('user_profile', 1, {
+        customLogDefinitions: JSON.stringify([
+          { id: '__proto__', source: 'user', label: 'Hostile', fields: null },
+          {
+            id: 'usr_ok',
+            source: 'user',
+            label: 'Fine',
+            fields: JSON.stringify([{ id: 'dose', kind: 'dose', label: 'Dose', unit: 'mg' }]),
+          },
+        ]),
+        favoriteLogDefinitions: '[]',
+      }),
+      // Identity narrows cleanly, so the row is returned — but `recordedAt`,
+      // `source` and `createdAt` are all the wrong type and narrow to null.
+      rec('log_entries', 900, {
+        definitionId: 'usr_ok',
+        isoDate: '2024-05-20',
+        recordedAt: 'yesterday',
+        values: { dose: 50 },
+        source: 42,
+        createdAt: 'nope',
+        updatedAt: 7,
+      }),
+      // A definition id that is a prototype key rather than a name.
+      rec('log_entries', 901, {
+        definitionId: '__proto__',
+        isoDate: '2024-05-19',
+        recordedAt: Date.UTC(2024, 4, 19, 7, 30, 0),
+        values: { dose: 1 },
+        source: 'user',
+        createdAt: 1,
+        updatedAt: 1,
+      }),
+    ]);
+    const issued = await obtainToken(ctx.url, ctx.env.mcp!.clientId, ctx.env.readSecret);
+    token = issued.body.access_token as string;
+  });
+
+  after(async () => {
+    await ctx.close();
+  });
+
+  it('replaces a malformed scalar with the null its own narrowing produced', async () => {
+    const { rows } = await listLogEntries(ctx, token);
+    const row = rows.find((r) => r.id === 900)!;
+
+    // `flatten` lifts the payload verbatim, so before the known fields were
+    // re-stated from the narrowing this row went out saying
+    // `recordedAt: 'yesterday'` while `recordedAtTz` reported null beside it —
+    // the row contradicting its own decoration.
+    assert.equal(row.recordedAt, null);
+    assert.equal(row.recordedAtTz, null);
+    assert.equal(row.source, null);
+    assert.equal(row.createdAt, null);
+    // The identity fields narrowing accepted survive as themselves.
+    assert.equal(row.isoDate, '2024-05-20');
+    assert.equal(row.definitionId, 'usr_ok');
+  });
+
+  it('carries a definition id of __proto__ as data rather than losing it', async () => {
+    const { rows, definitions } = await listLogEntries(ctx, token);
+
+    // Built by assigning into an object literal, `definitions['__proto__'] = …`
+    // would hit the prototype setter: the metadata disappears from the response
+    // and the object's prototype is rewritten instead of a key being added.
+    assert.ok(Object.prototype.hasOwnProperty.call(definitions, '__proto__'));
+    assert.equal(definitions['__proto__']!.label, 'Hostile');
+    assert.equal(rows.find((r) => r.id === 901)!.definitionLabel, 'Hostile');
+    // And nothing leaked onto an ordinary object's prototype chain.
+    assert.equal(({} as Record<string, unknown>).label, undefined);
+  });
+});

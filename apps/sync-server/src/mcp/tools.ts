@@ -528,7 +528,14 @@ export function buildTools(
         // Dumping the whole profile instead would trade one kind of waste for
         // another — a user who tracks forty things and asks about one day has no
         // use for the thirty-nine they did not log.
-        const definitions: Record<string, Pick<LogDefinitionRead, 'label' | 'fields'>> = {};
+        // Built as a Map and converted once, never by assigning into an object
+        // literal. The key is a `definitionId` straight off an untrusted payload,
+        // and `object[id] = …` with an id of `__proto__` hits the prototype setter
+        // instead of creating a property: the metadata vanishes from the response
+        // and the object it was meant to land in has its prototype rewritten.
+        // `Object.fromEntries` defines an own property, so a hostile id travels as
+        // ordinary data and survives `JSON.parse` on the client the same way.
+        const definitions = new Map<string, Pick<LogDefinitionRead, 'label' | 'fields'>>();
 
         const decorated = rows.flatMap((r) => {
           const entry = readLogEntry(r.payload);
@@ -555,10 +562,10 @@ export function buildTools(
             // with `fields: null` and an absent entry say the same thing to a
             // reader — "this server cannot tell you the unit" — and neither one
             // ever means "this field has no unit".
-            definitions[entry.definitionId] = {
+            definitions.set(entry.definitionId, {
               label: definition.label,
               fields: definition.fields,
-            };
+            });
           }
 
           // `...flat` survives the filter deliberately: `flatten` lifts payload
@@ -568,7 +575,20 @@ export function buildTools(
           return [
             {
               ...flatten(r),
+              // Every field the narrowing understands is re-stated from `entry`,
+              // so a value it rejected cannot reappear underneath it. `flatten`
+              // lifts the payload verbatim, so without this a `recordedAt` of
+              // "yesterday" would ride out as that string while `recordedAtTz`
+              // reported null beside it — the row contradicting its own
+              // decoration. Only the keys this build has no name for are left as
+              // they were stored.
+              definitionId: entry.definitionId,
+              isoDate: entry.isoDate,
+              recordedAt: entry.recordedAt,
               values: entry.values,
+              source: entry.source,
+              createdAt: entry.createdAt,
+              updatedAt: entry.updatedAt,
               recordedAtTz: entry.recordedAt !== null ? tzIso(tz, entry.recordedAt) : null,
               // The label stays inline even though `definitions` carries it too:
               // it is one short string, and it is what lets a row answer "what
@@ -581,7 +601,7 @@ export function buildTools(
           ];
         });
 
-        return { rows: decorated, definitions };
+        return { rows: decorated, definitions: Object.fromEntries(definitions) };
       },
     },
 
