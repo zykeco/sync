@@ -168,6 +168,26 @@ export interface UserLogDefinitions {
 }
 
 /**
+ * A {@link UserLogDefinitions} nobody may mutate — see {@link EMPTY_LOG_DEFINITIONS}.
+ *
+ * A separate view rather than `readonly` on {@link UserLogDefinitions} itself,
+ * because the two are not the same promise. A *result* belongs to whoever asked
+ * for it and stays theirs to sort, filter and append to; the shared constant is
+ * everybody's and therefore nobody's, so it is the only one that has to say
+ * "hands off" in the type.
+ *
+ * It is also what the reading helpers below take, because a readonly parameter
+ * accepts a mutable argument as happily as a frozen one. Widening them is
+ * strictly more permissive — it costs no caller anything — and it is what lets
+ * the constant be passed like any other value instead of being the one argument
+ * the public API rejects.
+ */
+export interface ReadonlyUserLogDefinitions {
+  readonly definitions: readonly LogDefinitionRead[];
+  readonly favorites: readonly string[];
+}
+
+/**
  * What a profile that predates the Daily Log — or no profile at all — narrows to.
  *
  * Frozen, arrays included, because it is exported as *the* documented "nothing
@@ -180,10 +200,18 @@ export interface UserLogDefinitions {
  * some unrelated read. `Object.freeze` is shallow, so each array is frozen in
  * turn — freezing only the wrapper would leave exactly the hole this closes.
  *
+ * Typed {@link ReadonlyUserLogDefinitions} so the type says what the runtime
+ * already enforced. Annotated as a plain {@link UserLogDefinitions} it compiled
+ * `EMPTY_LOG_DEFINITIONS.favorites.push(…)` without a word and threw only once
+ * that line finally ran — the freeze caught the mistake, but at the latest
+ * possible moment and in whichever request happened to hit it first. The freeze
+ * stays regardless: it is what still catches a caller who erased the type with a
+ * cast, or who reached the constant from plain JavaScript.
+ *
  * Note this is only the constant. {@link readLogDefinitions} hands back a fresh
  * object every time, so an ordinary result stays the caller's to mutate.
  */
-export const EMPTY_LOG_DEFINITIONS: UserLogDefinitions = Object.freeze({
+export const EMPTY_LOG_DEFINITIONS: ReadonlyUserLogDefinitions = Object.freeze({
   definitions: [] as LogDefinitionRead[],
   favorites: [] as string[],
 });
@@ -345,9 +373,10 @@ function readLabel(source: Record<string, unknown>): string | null {
 /**
  * A `select` field's option list.
  *
- * `null` for anything that is not an array, which covers both "not a select
- * field" and "a select whose options did not travel" — a reader cannot tell
- * those apart and must not present either as a field with no choices.
+ * Only reached for a field that reads as a `select` — {@link readLogFields} owns
+ * that gate — so `null` here means one thing: a select whose options did not
+ * travel. A reader must not present that as a field with no choices; `[]` is the
+ * select that genuinely offers nothing.
  *
  * No JSON-string tolerance here, unlike {@link readLogFields}: options are never
  * a column of their own, they ride inside `fields`, so by the time one is seen
@@ -393,12 +422,26 @@ function readLogFields(value: unknown): LogFieldRead[] | null {
     if (!isPlainObject(entry)) continue;
     const id = pickString(entry, 'id');
     if (id === null) continue;
+    const kind = pickString(entry, 'kind');
     fields.push({
       id,
-      kind: pickString(entry, 'kind'),
+      kind,
       label: readLabel(entry),
       unit: pickString(entry, 'unit'),
-      options: readSelectOptions(entry.options),
+      // Options belong to a `select` and to no other kind, so the parse is gated
+      // on the kind rather than on an array simply being present. A malformed
+      // `dose` field carrying an `options` array would otherwise narrow to the
+      // one shape {@link LogFieldRead.options} promises cannot exist, and a
+      // reader trusting that promise would offer choices for a field that has
+      // none.
+      //
+      // The gate covers the unreadable kind too — `pickString` has already
+      // narrowed that to `null` — and `null` is the right answer for the options
+      // as well: if we cannot tell this is a select field, we cannot claim these
+      // are its choices. That is the same null-means-unknown rule the rest of
+      // this file runs on, applied one level deeper, not an accident of how the
+      // condition happens to be written.
+      options: kind === 'select' ? readSelectOptions(entry.options) : null,
     });
   }
   return fields;
@@ -483,10 +526,13 @@ export function readLogDefinitions(payload: unknown): UserLogDefinitions {
  * That is the correct answer rather than a miss: its name is translated content
  * a server never sees, and the slug itself (`magnesium`, `alcohol`) already says
  * what it is.
+ *
+ * Reads its argument and never touches it, hence the readonly view — which an
+ * ordinary result satisfies just as well as {@link EMPTY_LOG_DEFINITIONS}.
  */
 export function resolveLogDefinitionLabel(
   definitionId: string,
-  definitions: UserLogDefinitions,
+  definitions: ReadonlyUserLogDefinitions,
 ): string | null {
   const match = definitions.definitions.find((definition) => definition.id === definitionId);
   return match?.label ?? null;
@@ -508,9 +554,13 @@ export function resolveLogDefinitionLabel(
  * A definition id is unique per user, so a duplicate means a malformed payload
  * rather than a choice; the first wins, which is the answer the linear scan
  * already gave.
+ *
+ * Takes the readonly view for the same reason as {@link resolveLogDefinitionLabel}
+ * — the input is only read from. The `Map` it builds is new and is the caller's
+ * own, so it stays an ordinary mutable one.
  */
 export function createLogDefinitionIndex(
-  definitions: UserLogDefinitions,
+  definitions: ReadonlyUserLogDefinitions,
 ): Map<string, LogDefinitionRead> {
   const index = new Map<string, LogDefinitionRead>();
   for (const definition of definitions.definitions) {

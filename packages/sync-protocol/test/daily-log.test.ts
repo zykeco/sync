@@ -316,6 +316,43 @@ describe('readLogDefinitions', () => {
     ]);
   });
 
+  // `options` is a `select`'s vocabulary and nothing else's, so the kind decides
+  // whether the array is even looked at. A `dose` field carrying one is a
+  // malformed row, and reading it would produce the exact shape `LogFieldRead`
+  // documents as impossible — every other kind is null.
+  it('ignores an options array on a field that is not a select', () => {
+    const fields = JSON.stringify([
+      { id: 'dose', kind: 'dose', unit: 'mg', options: [{ value: 'heavy', label: 'Schwer' }] },
+      { id: 'count', kind: 'count', options: [{ value: 'one' }] },
+      // The kind is unreadable, so we cannot tell this is a select — and then we
+      // cannot claim these are its choices either. Unknown, not empty.
+      { id: 'no_kind', options: [{ value: 'heavy' }] },
+      { id: 'empty_kind', kind: '', options: [{ value: 'heavy' }] },
+      { id: 'wrong_kind', kind: 7, options: [{ value: 'heavy' }] },
+      // The real select right beside them still reads, which is the half of the
+      // gate that would break silently if it were written the other way round.
+      { id: 'intensity', kind: 'select', options: [{ value: 'heavy', label: 'Schwer' }] },
+    ]);
+    const definition = readLogDefinitions({
+      customLogDefinitions: JSON.stringify([{ id: 'usr_a', fields }]),
+    }).definitions[0];
+
+    assert.deepEqual(definition?.fields, [
+      { id: 'dose', kind: 'dose', label: null, unit: 'mg', options: null },
+      { id: 'count', kind: 'count', label: null, unit: null, options: null },
+      { id: 'no_kind', kind: null, label: null, unit: null, options: null },
+      { id: 'empty_kind', kind: null, label: null, unit: null, options: null },
+      { id: 'wrong_kind', kind: null, label: null, unit: null, options: null },
+      {
+        id: 'intensity',
+        kind: 'select',
+        label: null,
+        unit: null,
+        options: [{ value: 'heavy', label: 'Schwer' }],
+      },
+    ]);
+  });
+
   it('narrows unparseable fields to null rather than to an empty list', () => {
     const read = (fields: unknown) =>
       readLogDefinitions({ customLogDefinitions: JSON.stringify([{ id: 'a', fields }]) })
@@ -431,6 +468,18 @@ describe('EMPTY_LOG_DEFINITIONS', () => {
     assert.throws(() => EMPTY_LOG_DEFINITIONS.favorites.push('usr_x'), TypeError);
     assert.deepEqual(EMPTY_LOG_DEFINITIONS.favorites, []);
     assert.deepEqual(EMPTY_LOG_DEFINITIONS.definitions, []);
+  });
+
+  // The regression here is a compile error rather than a wrong answer, so this
+  // is the runtime shadow of it: the constant is typed readonly to match the
+  // freeze, which is only safe because both public readers take the readonly
+  // view. Narrow either parameter back to `UserLogDefinitions` and the
+  // documented "nothing synced" value becomes the one argument the API refuses
+  // — these two calls stop compiling while still passing here, which is exactly
+  // why the pairing is written down instead of left to be rediscovered.
+  it('is still accepted by both public readers', () => {
+    assert.equal(createLogDefinitionIndex(EMPTY_LOG_DEFINITIONS).size, 0);
+    assert.equal(resolveLogDefinitionLabel('usr_gone', EMPTY_LOG_DEFINITIONS), null);
   });
 });
 
