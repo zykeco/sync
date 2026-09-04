@@ -60,13 +60,14 @@ the app needs there.
 > Note the wipe response changed: it is now a single total `deleted` count, **not** the old
 > per-namespace `wiped` object.
 
-### Collections (9)
+### Collections (11)
 
 Use these exact collection names in the path:
 
 ```
 daily_metrics   weekly_metrics   sleep_sessions   user_timezones   user_profile
 daily_stress_burden   heart_rate_minute   hr_zone_history   activities
+instant_metrics   log_entries
 ```
 
 Posting to any other collection returns **404**. `user_profile` is a singleton — always use
@@ -137,7 +138,7 @@ the app must:
 1. **Clear all stored sync state** — every "last synced" cursor / watermark / high-water mark,
    any per-entity server-ack bookkeeping, and any "already uploaded" flags. The app must treat
    the server as having **none** of its data.
-2. **Re-push the entire local dataset** once, across all 9 collections, using the new envelope
+2. **Re-push the entire local dataset** once, across all 11 collections, using the new envelope
    format and string ids.
 3. After that initial full upload, resume normal incremental sync.
 

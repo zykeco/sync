@@ -15,6 +15,7 @@ export const COLLECTIONS = [
   'hr_zone_history',
   'activities',
   'instant_metrics',
+  'log_entries',
 ] as const;
 
 export type Collection = (typeof COLLECTIONS)[number];

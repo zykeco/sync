@@ -1,5 +1,13 @@
 import { Type } from '@sinclair/typebox';
-import { hasUserPreferences, renderPreferenceInstructions } from '@zykeco/sync-protocol';
+import {
+  createLogDefinitionIndex,
+  hasUserPreferences,
+  type LogDefinitionRead,
+  readLogDefinitions,
+  readLogEntry,
+  renderPreferenceInstructions,
+  type UserLogDefinitions,
+} from '@zykeco/sync-protocol';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 
 import { COLLECTIONS } from '../collections.js';
@@ -468,6 +476,136 @@ export function buildTools(
     },
 
     {
+      name: 'list_log_entries',
+      description:
+        "List Daily Log entries — the things a user logged for a given day (medication, supplements, illness, a late meal, ...). `isoDate` is the day an entry is attributed to; `recordedAt`/`recordedAtTz` is when it was actually typed, so a backdated entry differs. `definitionId` is either a shipped catalog slug, which is self-descriptive (e.g. `magnesium`), or a user-created `usr_...` id, whose wording appears as `definitionLabel`. Field metadata is returned once in the sibling `definitions` map, keyed by `definitionId` rather than repeated on every row: look a row's `definitionId` up there to learn each value's unit and kind, and to resolve a `select` value, which is stored as that field's stable option `value`, to text through its `options`. A `definitionId` missing from that map is the normal case for an untouched catalog entry, whose wording ships inside the app and never reaches the server — the unit is then genuinely unknown here, so say so rather than assuming one, because guessing milligrams on a medication is worse than admitting the gap. Ordered by day descending.",
+      inputSchema: Type.Object(
+        {
+          isoDateFrom: Type.Optional(IsoDate),
+          isoDateTo: Type.Optional(IsoDate),
+          definitionId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+          limit: Limit,
+        },
+        { additionalProperties: false },
+      ),
+      async handler(args: {
+        isoDateFrom?: string;
+        isoDateTo?: string;
+        definitionId?: string;
+        limit?: number;
+      }) {
+        await tz.reload();
+        // Indexed once per call rather than scanned once per row: the answer is
+        // the same for every row, but a 500-row page against a user with a long
+        // definition list paid the linear `.find()` 500 times over. The index
+        // also hands back the whole definition instead of just its label, which
+        // is what lets the metadata map below be filled as the rows are mapped.
+        const definitionIndex = createLogDefinitionIndex(await loadLogDefinitions(db));
+        const isoDate = jx('isoDate');
+        const recordedAt = jx('recordedAt');
+        const rows = await selectRecords(db)
+          .where(
+            scoped(
+              'log_entries',
+              args.isoDateFrom ? sql`${isoDate} >= ${args.isoDateFrom}` : undefined,
+              args.isoDateTo ? sql`${isoDate} <= ${args.isoDateTo}` : undefined,
+              args.definitionId ? sql`${jx('definitionId')} = ${args.definitionId}` : undefined,
+            ),
+          )
+          .orderBy(sql`${isoDate} desc`, sql`${recordedAt} desc`)
+          .limit(applyLimit(args.limit));
+
+        // Field metadata is returned once, keyed by definition id, instead of
+        // being copied onto every row. A 100-row page naming a single definition
+        // used to serialise that definition's fields — select options included —
+        // 100 times over, and the MCP server emits every result through both the
+        // textual and the structured surface, so the duplication was paid for
+        // twice on the way out. To an LLM client that is pure token cost buying
+        // nothing: the second copy says exactly what the first one said.
+        //
+        // Filled while mapping the rows, so it carries only what the returned
+        // page actually references and only what this server holds at all.
+        // Dumping the whole profile instead would trade one kind of waste for
+        // another — a user who tracks forty things and asks about one day has no
+        // use for the thirty-nine they did not log.
+        // Built as a Map and converted once, never by assigning into an object
+        // literal. The key is a `definitionId` straight off an untrusted payload,
+        // and `object[id] = …` with an id of `__proto__` hits the prototype setter
+        // instead of creating a property: the metadata vanishes from the response
+        // and the object it was meant to land in has its prototype rewritten.
+        // `Object.fromEntries` defines an own property, so a hostile id travels as
+        // ordinary data and survives `JSON.parse` on the client the same way.
+        const definitions = new Map<string, Pick<LogDefinitionRead, 'label' | 'fields'>>();
+
+        const decorated = rows.flatMap((r) => {
+          const entry = readLogEntry(r.payload);
+          // A row the narrowing rejected is dropped rather than emitted. It has
+          // no identity to present: without a `definitionId` it names nothing,
+          // and without a day-shaped `isoDate` it belongs to no day, so it can
+          // be neither attributed nor ordered. Emitting it anyway would be worse
+          // than useless — `flatten` lifts the RAW payload, so the row would
+          // carry the very `2026-9-1` the shape check rejected and hand it to a
+          // reader as a genuine day, which is the one thing that check exists to
+          // stop. Dropping is what that `null` already means.
+          //
+          // The drop happens after `LIMIT`, so a corrupt row leaves the page one
+          // row short instead of back-filled from the row behind it. That is the
+          // right trade for a corruption path nobody should ever reach: topping
+          // the page back up would cost every healthy call a second query, all to
+          // rescue a row that should not exist.
+          if (entry === null) return [];
+
+          const definition = definitionIndex.get(entry.definitionId);
+          if (definition) {
+            // `fields` can still be null in here, on its own account, for an
+            // override that inherits the catalog's fields. So a present entry
+            // with `fields: null` and an absent entry say the same thing to a
+            // reader — "this server cannot tell you the unit" — and neither one
+            // ever means "this field has no unit".
+            definitions.set(entry.definitionId, {
+              label: definition.label,
+              fields: definition.fields,
+            });
+          }
+
+          // `...flat` survives the filter deliberately: `flatten` lifts payload
+          // keys this build does not know about, and the payload schema is open
+          // on purpose, so a field a newer app adds reaches the reader without a
+          // server release. `entry` is the gate on the row, never its rebuild.
+          return [
+            {
+              ...flatten(r),
+              // Every field the narrowing understands is re-stated from `entry`,
+              // so a value it rejected cannot reappear underneath it. `flatten`
+              // lifts the payload verbatim, so without this a `recordedAt` of
+              // "yesterday" would ride out as that string while `recordedAtTz`
+              // reported null beside it — the row contradicting its own
+              // decoration. Only the keys this build has no name for are left as
+              // they were stored.
+              definitionId: entry.definitionId,
+              isoDate: entry.isoDate,
+              recordedAt: entry.recordedAt,
+              values: entry.values,
+              source: entry.source,
+              createdAt: entry.createdAt,
+              updatedAt: entry.updatedAt,
+              recordedAtTz: entry.recordedAt !== null ? tzIso(tz, entry.recordedAt) : null,
+              // The label stays inline even though `definitions` carries it too:
+              // it is one short string, and it is what lets a row answer "what
+              // did I log" on its own, which is what most pages are read for.
+              // Null for an untouched catalog entry, and that is the normal case
+              // rather than a miss — nothing about such a definition is user
+              // data, so nothing about it was ever projected onto the profile.
+              definitionLabel: definition?.label ?? null,
+            },
+          ];
+        });
+
+        return { rows: decorated, definitions: Object.fromEntries(definitions) };
+      },
+    },
+
+    {
       name: 'get_activity',
       description:
         'Return a single activity by id, including its heart-rate samples (the `attachment`).',
@@ -493,6 +631,24 @@ export function buildTools(
       },
     },
   ];
+}
+
+/**
+ * Read the user's authored Daily Log definitions off the singleton `user_profile`
+ * record. Uncached for the same reason as `createPreferencesResolver`: one indexed
+ * row read per call is cheap, and a cache built once at boot would never see a
+ * definition the user renamed afterwards.
+ *
+ * Only user-authored definitions are ever projected onto the profile, so a lookup
+ * that misses is the normal case for a shipped catalog slug, not an error.
+ */
+async function loadLogDefinitions(db: Db): Promise<UserLogDefinitions> {
+  const rows = await db
+    .select({ payload: records.payload })
+    .from(records)
+    .where(eq(records.collection, 'user_profile'))
+    .limit(1);
+  return readLogDefinitions(rows[0]?.payload);
 }
 
 /**

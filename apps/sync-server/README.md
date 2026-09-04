@@ -85,7 +85,7 @@ heart-rate samples) and is excluded from list-style MCP reads.
 
 Known collections (anything else → 404): `daily_metrics`, `weekly_metrics`, `sleep_sessions`,
 `user_timezones`, `user_profile`, `daily_stress_burden`, `heart_rate_minute`, `hr_zone_history`,
-`activities`.
+`activities`, `instant_metrics`, `log_entries`.
 
 ### Generic hard-delete
 
@@ -164,7 +164,7 @@ When `PUBLIC_URL` is set, it always wins. Without it, the server falls back to `
    - Self-register via `POST /mcp/register`.
    - Open a new tab to `https://YOUR_HOST/mcp/authorize?...`.
 5. **On the consent screen:** verify the "Redirects to" line shows `https://claude.ai/api/mcp/auth_callback`. Paste your `READ_SECRET` into the form and click **Authorize**.
-6. **You're done.** Claude.ai redirects back, exchanges the code for a bearer token, and the connector goes online. The read tools (`query_collection`, `list_daily_metrics`, `list_sleep_sessions`, `list_activities`, `get_activity`, `get_user_profile`, …) become available in the chat tool picker.
+6. **You're done.** Claude.ai redirects back, exchanges the code for a bearer token, and the connector goes online. The read tools (`query_collection`, `list_daily_metrics`, `list_sleep_sessions`, `list_activities`, `list_log_entries`, `get_activity`, `get_user_profile`, …) become available in the chat tool picker.
 
 Claude Desktop's "Add custom connector" flow is identical — same form, same URL.
 

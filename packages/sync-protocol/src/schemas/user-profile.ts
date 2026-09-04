@@ -99,6 +99,13 @@ export const UserProfilePayload = Type.Object(
     regionLocale: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     /** JSON-encoded ordered list of pinned metric ids — a *string* on the wire. */
     pinnedMetrics: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    // The Daily Log's configuration rides the profile because it is
+    // configuration, not data — read both with `readLogDefinitions` in
+    // `./daily-log.js`, which owns their parsing and narrowing.
+    /** JSON-encoded array of the Daily Log definitions the user authored — a *string* on the wire. */
+    customLogDefinitions: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    /** JSON-encoded ordered list of favourited definition ids — a *string* on the wire. */
+    favoriteLogDefinitions: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   },
   { additionalProperties: true },
 );

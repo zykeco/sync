@@ -98,7 +98,7 @@ interface RecordWrite {
 `RecordWrite` is re-exported from `@zykeco/sync-protocol`. Empty arrays (or omitted collections)
 are skipped — no network call is made for them. Collection names: `daily_metrics`,
 `weekly_metrics`, `sleep_sessions`, `user_timezones`, `user_profile`, `daily_stress_burden`,
-`heart_rate_minute`, `hr_zone_history`, `activities`.
+`heart_rate_minute`, `hr_zone_history`, `activities`, `instant_metrics`, `log_entries`.
 
 ```ts
 await client.sync({
