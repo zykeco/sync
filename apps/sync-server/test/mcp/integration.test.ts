@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 
+import type { LogFieldRead } from '@zykeco/sync-protocol';
+
 import { records } from '../../src/db/schema.js';
 import { callMcp, obtainToken, startTestApp, type TestContext } from '../helpers.js';
 
@@ -13,6 +15,10 @@ const TZ_BERLIN_SUMMER = 120;
  * Only user-authored definitions travel, so `magnesium` — a shipped catalog
  * entry the user favourited but never re-worded — appears in the favourites list
  * with no definition body of its own.
+ *
+ * The definition carries both field shapes a reader has to survive: a `dose`
+ * whose number means nothing without its `unit`, and a `select` whose stored
+ * value is a stable key that only its `options` can turn back into a word.
  */
 const CUSTOM_LOG_DEFINITIONS = JSON.stringify([
   {
@@ -22,6 +28,15 @@ const CUSTOM_LOG_DEFINITIONS = JSON.stringify([
     category: 'medication',
     fields: JSON.stringify([
       { id: 'dose', kind: 'dose', label: { kind: 'text', text: 'Dose' }, unit: 'mg' },
+      {
+        id: 'sideEffects',
+        kind: 'select',
+        label: { kind: 'text', text: 'Side effects' },
+        options: [
+          { value: 'none', label: { kind: 'text', text: 'None' } },
+          { value: 'nausea', label: { kind: 'text', text: 'Nausea' } },
+        ],
+      },
     ]),
     affectsBaseline: 0,
     favoriteOrder: 0,
@@ -217,15 +232,17 @@ async function seed(ctx: TestContext): Promise<void> {
   });
 
   // Two Daily Log entries on different days. The later one names a definition
-  // the user authored, so its label resolves off the profile; the earlier one
-  // names a catalog slug that never travels and carries its `values` as the raw
-  // JSON *string* SQLite holds, which the read is expected to tolerate.
+  // the user authored, so its label and fields resolve off the profile; it also
+  // stores `sideEffects` as the bare option key `nausea`, which is all an entry
+  // ever holds for a `select`. The earlier one names a catalog slug that never
+  // travels and carries its `values` as the raw JSON *string* SQLite holds,
+  // which the read is expected to tolerate.
   await ctx.db.insert(records).values([
     rec('log_entries', 800, {
       definitionId: 'usr_sertraline',
       isoDate: '2024-05-19',
       recordedAt: Date.UTC(2024, 4, 19, 18, 30, 0), // → +02:00 → 20:30:00
-      values: { dose: 50 },
+      values: { dose: 50, sideEffects: 'nausea' },
       source: 'user',
       createdAt: 0,
       updatedAt: 10,
@@ -260,6 +277,7 @@ interface LogEntryRow {
   values: Record<string, number | string>;
   recordedAtTz: string | null;
   definitionLabel: string | null;
+  definitionFields: LogFieldRead[] | null;
 }
 
 async function listLogEntries(
@@ -686,9 +704,44 @@ describe('MCP HTTP integration', () => {
     assert.equal(rows[1]!.definitionLabel, null);
   });
 
+  it('list_log_entries returns the definition fields that make `values` readable', async () => {
+    const rows = await listLogEntries(ctx, token);
+    const dose = rows[0]!.definitionFields?.find((f) => f.id === 'dose');
+    // The unit is the whole point of carrying this: `{ dose: 50 }` on its own is
+    // a number a reader would have to guess at, and guessing milligrams on a
+    // medication is exactly the failure the metadata exists to prevent.
+    assert.equal(dose?.unit, 'mg');
+    assert.equal(dose?.kind, 'dose');
+    assert.equal(dose?.label, 'Dose');
+  });
+
+  it('list_log_entries returns null definitionFields for an untouched catalog entry', async () => {
+    const rows = await listLogEntries(ctx, token);
+    // Both nulls for the same reason the label is null: a catalog definition the
+    // user never re-worded is deliberately never projected, so the server holds
+    // no fields for it either. That null means "this server cannot tell you the
+    // unit" — something a reader has to say out loud rather than fill in.
+    assert.equal(rows[1]!.definitionLabel, null);
+    assert.equal(rows[1]!.definitionFields, null);
+  });
+
+  it('list_log_entries carries the options that resolve a stored select key', async () => {
+    const rows = await listLogEntries(ctx, token);
+    const sideEffects = rows[0]!.definitionFields?.find((f) => f.id === 'sideEffects');
+    assert.equal(sideEffects?.kind, 'select');
+    assert.deepEqual(sideEffects?.options, [
+      { value: 'none', label: 'None' },
+      { value: 'nausea', label: 'Nausea' },
+    ]);
+    // The entry stores the stable key and never the display text, so this lookup
+    // is the only path from a logged `nausea` to a word worth showing a user.
+    const stored = rows[0]!.values.sideEffects;
+    assert.equal(sideEffects?.options?.find((o) => o.value === stored)?.label, 'Nausea');
+  });
+
   it('list_log_entries normalises a string `values` column into an object', async () => {
     const rows = await listLogEntries(ctx, token);
-    assert.deepEqual(rows[0]!.values, { dose: 50 });
+    assert.deepEqual(rows[0]!.values, { dose: 50, sideEffects: 'nausea' });
     assert.deepEqual(rows[1]!.values, { count: 2 });
   });
 

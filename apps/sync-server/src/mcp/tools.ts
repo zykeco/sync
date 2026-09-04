@@ -1,10 +1,10 @@
 import { Type } from '@sinclair/typebox';
 import {
+  createLogDefinitionIndex,
   hasUserPreferences,
   readLogDefinitions,
   readLogEntry,
   renderPreferenceInstructions,
-  resolveLogDefinitionLabel,
   type UserLogDefinitions,
 } from '@zykeco/sync-protocol';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
@@ -477,7 +477,7 @@ export function buildTools(
     {
       name: 'list_log_entries',
       description:
-        "List Daily Log entries — the things a user logged for a given day (medication, supplements, illness, a late meal, ...). `isoDate` is the day an entry is attributed to; `recordedAt`/`recordedAtTz` is when it was actually typed, so a backdated entry differs. `definitionId` is either a shipped catalog slug, which is self-descriptive (e.g. `magnesium`), or a user-created `usr_...` id; `definitionLabel` carries the user's own wording when they authored or renamed that definition, and is null for an untouched catalog entry. Ordered by day descending.",
+        "List Daily Log entries — the things a user logged for a given day (medication, supplements, illness, a late meal, ...). `isoDate` is the day an entry is attributed to; `recordedAt`/`recordedAtTz` is when it was actually typed, so a backdated entry differs. `definitionId` is either a shipped catalog slug, which is self-descriptive (e.g. `magnesium`), or a user-created `usr_...` id. `definitionLabel` and `definitionFields` carry the user's own wording and field metadata when they authored or renamed that definition; both are null for an untouched catalog entry, whose wording ships inside the app and never reaches the server. A `values` entry is keyed by field id — read its unit and kind from the matching `definitionFields` entry, and a `select` value is that field's stable option `value`, resolved to text through its `options`. When `definitionFields` is null the unit is genuinely unknown to this server: say so rather than assuming one, because guessing milligrams on a medication is worse than admitting the gap. Ordered by day descending.",
       inputSchema: Type.Object(
         {
           isoDateFrom: Type.Optional(IsoDate),
@@ -494,7 +494,12 @@ export function buildTools(
         limit?: number;
       }) {
         await tz.reload();
-        const definitions = await loadLogDefinitions(db);
+        // Indexed once per call rather than scanned once per row: the answer is
+        // the same for every row, but a 500-row page against a user with a long
+        // definition list paid the linear `.find()` 500 times over. The index
+        // also hands back the whole definition instead of just its label, which
+        // is what lets each row carry the field metadata below.
+        const definitions = createLogDefinitionIndex(await loadLogDefinitions(db));
         const isoDate = jx('isoDate');
         const recordedAt = jx('recordedAt');
         const rows = await selectRecords(db)
@@ -512,13 +517,22 @@ export function buildTools(
           rows: rows.map((r) => {
             const flat = flatten(r);
             const entry = readLogEntry(r.payload);
+            const definition = entry ? definitions.get(entry.definitionId) : undefined;
             return {
               ...flat,
               values: entry?.values ?? {},
               recordedAtTz: entry?.recordedAt != null ? tzIso(tz, entry.recordedAt) : null,
-              definitionLabel: entry
-                ? resolveLogDefinitionLabel(entry.definitionId, definitions)
-                : null,
+              // Both null for an untouched catalog entry, and that is the normal
+              // case rather than a miss: nothing about such a definition is user
+              // data, so nothing about it was ever projected onto the profile.
+              // `values` alone is unsafe to interpret — a bare `{ dose: 1000 }`
+              // does not say milligrams — so the fields travel with the row when
+              // the server has them, and a null says "this server cannot tell
+              // you", never "this field has no unit". `fields` is null on its own
+              // account too, for an override that inherits the catalog's fields;
+              // both nulls mean the same thing to a reader, so they collapse.
+              definitionLabel: definition?.label ?? null,
+              definitionFields: definition?.fields ?? null,
             };
           }),
         };

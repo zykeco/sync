@@ -53,3 +53,18 @@ export const records = sqliteTable(
 // handles the equality and the expression column serves the range + ORDER BY.
 // Only the high-cardinality collections (heart_rate_minute, activities) are
 // indexed; see drizzle/0000_*.sql. Keep these in sync if the hot read keys change.
+//
+// `log_entries` is deliberately not indexed, and the numbers are worth recording
+// so the question does not get re-opened from first principles. Measured on ten
+// years of a heavy user — 21,900 entries at six a day, alongside 200k
+// heart_rate_minute rows — `list_log_entries` runs in 6.7 ms median. It is not a
+// full table scan: the leading `collection` column of the existing composite
+// indexes already narrows to the collection, leaving a temp B-tree for the ORDER
+// BY. An expression index on (collection, isoDate, recordedAt) takes that to
+// 0.04 ms, but it costs ~6 MB per user database, because a non-partial composite
+// index also stores a NULL row for every record in every *other* collection, and
+// it has to be hand-written here and mirrored in the hosted server's runtime DDL
+// to keep the two in the parity this file promises. Six milliseconds on a
+// human-triggered MCP call does not buy that. Revisit if entries ever become
+// machine-generated rather than hand-logged, which is what would change the
+// cardinality by the order of magnitude that justifies an index.
