@@ -100,12 +100,33 @@ export function isUserLogDefinitionId(id: string): boolean {
   return id.startsWith(USER_LOG_DEFINITION_PREFIX);
 }
 
+/**
+ * One choice of a `select` field.
+ *
+ * A `select` entry stores the option's `value` and nothing else, so a reader
+ * holding `{ intensity: 'heavy' }` and no option list can only echo the key back
+ * at the user. Carrying the list is what turns that key into a word.
+ */
+export interface LogSelectOptionRead {
+  /** The stable key stored in an entry's values map — never re-worded. */
+  value: string;
+  /** Display text, or the i18n key when only a device can resolve it. Null when absent. */
+  label: string | null;
+}
+
 /** One field of a definition. `kind` is `count` | `dose` | `time` | `duration` | `select`. */
 export interface LogFieldRead {
   id: string;
   kind: string | null;
   label: string | null;
   unit: string | null;
+  /**
+   * The choices a `select` field offers. `null` on every other kind, and on a
+   * `select` whose options did not travel — the same null-means-unknown
+   * discipline as {@link LogDefinitionRead.fields}, so a reader never presents
+   * "no choices" for a field whose choices it simply cannot see.
+   */
+  options: LogSelectOptionRead[] | null;
 }
 
 /** Where a definition's identity comes from: the shipped catalog, or the user. */
@@ -146,8 +167,28 @@ export interface UserLogDefinitions {
   favorites: string[];
 }
 
-/** What a profile that predates the Daily Log — or no profile at all — narrows to. */
-export const EMPTY_LOG_DEFINITIONS: UserLogDefinitions = { definitions: [], favorites: [] };
+/**
+ * What a profile that predates the Daily Log — or no profile at all — narrows to.
+ *
+ * Frozen, arrays included, because it is exported as *the* documented "nothing
+ * synced" value and is therefore shared by every caller in the process. A value
+ * that is both shared and mutable is a trap: one consumer sorting or pushing
+ * into what it believes is its own empty result would silently rewrite the
+ * constant for everybody, and both MCP servers read the Log per request inside a
+ * long-lived process, so the damage would outlive the request that caused it.
+ * Freezing makes that mistake fail loudly at the mutation instead of quietly at
+ * some unrelated read. `Object.freeze` is shallow, so each array is frozen in
+ * turn — freezing only the wrapper would leave exactly the hole this closes.
+ *
+ * Note this is only the constant. {@link readLogDefinitions} hands back a fresh
+ * object every time, so an ordinary result stays the caller's to mutate.
+ */
+export const EMPTY_LOG_DEFINITIONS: UserLogDefinitions = Object.freeze({
+  definitions: [] as LogDefinitionRead[],
+  favorites: [] as string[],
+});
+Object.freeze(EMPTY_LOG_DEFINITIONS.definitions);
+Object.freeze(EMPTY_LOG_DEFINITIONS.favorites);
 
 function pick<T extends string>(
   source: Record<string, unknown>,
@@ -174,12 +215,32 @@ function pickNumber(source: Record<string, unknown>, key: string): number | null
  * `affects_baseline` is a SQLite integer column, so it arrives as 1, 0 or null
  * rather than as a boolean. A real boolean is accepted too, for a payload
  * written by anything that went through a JSON-shaped layer first.
+ *
+ * Exactly 1 and 0 — nothing else. The contract names three values, so a `2`, a
+ * `-1` or a `0.5` is not an unusual "true", it is a value this column cannot
+ * hold, and the C-style "non-zero is true" reading would turn corruption into a
+ * confident answer about whether the user's day counts towards their baselines.
+ * `null` says "unknown", which is what the file promises everywhere else and is
+ * the only honest reading of a number that should not exist.
  */
 function readFlag(value: unknown): boolean | null {
   if (typeof value === 'boolean') return value;
-  if (typeof value === 'number' && Number.isFinite(value)) return value !== 0;
+  if (value === 1) return true;
+  if (value === 0) return false;
   return null;
 }
+
+/**
+ * `isoDate`'s shape, and deliberately only its shape.
+ *
+ * A calendar check does not belong here: the app writes this column from a real
+ * date and already guarantees the day exists, so rejecting a `2026-02-30` would
+ * drop a real row over a technicality no reader would have noticed. What the
+ * pattern does catch is the failure that matters — the server compares and
+ * orders entries on this string, so a `2026-9-1` or a `20260901` would sort into
+ * an arbitrary position and then be shown to the user as a genuine day.
+ */
+const ISO_DATE_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -233,15 +294,17 @@ function readLogValues(value: unknown): Record<string, LogValue> {
  * lacks either half of its identity. A row without a `definitionId` names
  * nothing and a row without an `isoDate` belongs to no day; neither can be
  * presented, and inventing a placeholder for either would put a fabricated day
- * or a fabricated habit in front of the user. Everything else narrows field by
- * field and never throws.
+ * or a fabricated habit in front of the user. An `isoDate` that is present but
+ * not shaped like a day is the same failure wearing a disguise, so it is
+ * dropped the same way — see {@link ISO_DATE_SHAPE}. Everything else narrows
+ * field by field and never throws.
  */
 export function readLogEntry(payload: unknown): LogEntryRead | null {
   if (!isPlainObject(payload)) return null;
 
   const definitionId = pickString(payload, 'definitionId');
   const isoDate = pickString(payload, 'isoDate');
-  if (definitionId === null || isoDate === null) return null;
+  if (definitionId === null || isoDate === null || !ISO_DATE_SHAPE.test(isoDate)) return null;
 
   return {
     definitionId,
@@ -255,24 +318,56 @@ export function readLogEntry(payload: unknown): LogEntryRead | null {
 }
 
 /**
- * A field's display name, across every shape one can arrive in.
+ * A display name, across every shape one can arrive in.
  *
- * `fields` is the mobile row's own JSON, so a field's `label` is that app's
- * tagged label: `{ kind: 'text', text }` for what the user typed,
- * `{ kind: 'i18n', key }` for a catalog field whose wording lives in the
- * translations dictionary. Only a device with the dictionary can resolve a key,
- * so the key itself is returned — dotted and descriptive, which serves a reader
- * that has to name the field better than a `null` does. `labelKey` is the
- * catalog schema's flat spelling of the same thing and is accepted as a
- * fallback, so an engine-shaped or hand-written field still reads.
+ * `fields` is the mobile row's own JSON, so a `label` there is that app's tagged
+ * label: `{ kind: 'text', text }` for what the user typed,
+ * `{ kind: 'i18n', key }` for catalog wording that lives in the translations
+ * dictionary. Only a device with the dictionary can resolve a key, so the key
+ * itself is returned — dotted and descriptive, which serves a reader that has to
+ * name the thing better than a `null` does. `labelKey` is the catalog schema's
+ * flat spelling of the same thing and is accepted as a fallback, so an
+ * engine-shaped or hand-written row still reads.
+ *
+ * Shared by fields and by a `select`'s options because both carry that same
+ * tagged label — one function so a label can never resolve one way in a field
+ * and another way in the option list right beside it.
  */
-function readFieldLabel(field: Record<string, unknown>): string | null {
-  const label = field.label;
+function readLabel(source: Record<string, unknown>): string | null {
+  const label = source.label;
   if (typeof label === 'string') return label.length > 0 ? label : null;
   if (isPlainObject(label)) {
-    return pickString(label, 'text') ?? pickString(label, 'key') ?? pickString(field, 'labelKey');
+    return pickString(label, 'text') ?? pickString(label, 'key') ?? pickString(source, 'labelKey');
   }
-  return pickString(field, 'labelKey');
+  return pickString(source, 'labelKey');
+}
+
+/**
+ * A `select` field's option list.
+ *
+ * `null` for anything that is not an array, which covers both "not a select
+ * field" and "a select whose options did not travel" — a reader cannot tell
+ * those apart and must not present either as a field with no choices.
+ *
+ * No JSON-string tolerance here, unlike {@link readLogFields}: options are never
+ * a column of their own, they ride inside `fields`, so by the time one is seen
+ * the surrounding JSON has already been parsed.
+ *
+ * An option without a non-empty `value` is dropped rather than kept: the value
+ * is the only half an entry stores, so an option that cannot be matched against
+ * a stored value explains nothing — it would just be a loose word in a list.
+ */
+function readSelectOptions(value: unknown): LogSelectOptionRead[] | null {
+  if (!Array.isArray(value)) return null;
+
+  const options: LogSelectOptionRead[] = [];
+  for (const entry of value) {
+    if (!isPlainObject(entry)) continue;
+    const optionValue = pickString(entry, 'value');
+    if (optionValue === null) continue;
+    options.push({ value: optionValue, label: readLabel(entry) });
+  }
+  return options;
 }
 
 /**
@@ -301,8 +396,9 @@ function readLogFields(value: unknown): LogFieldRead[] | null {
     fields.push({
       id,
       kind: pickString(entry, 'kind'),
-      label: readFieldLabel(entry),
+      label: readLabel(entry),
       unit: pickString(entry, 'unit'),
+      options: readSelectOptions(entry.options),
     });
   }
   return fields;
@@ -350,9 +446,15 @@ function readLogDefinition(entry: unknown): LogDefinitionRead | null {
  * existed, an unknown `source`, a definition without an id — each narrows to
  * empty or to `null` rather than failing the read, because a server must keep
  * answering when its client is newer, older, or wrong.
+ *
+ * Every return builds a fresh object — the empty one included, which is why it
+ * is not {@link EMPTY_LOG_DEFINITIONS}. Handing the shared constant back would
+ * make an unreadable payload's result quietly aliased to every other one, so a
+ * caller that sorted or appended to what looked like its own empty result would
+ * corrupt reads it never touched. A result belongs to whoever asked for it.
  */
 export function readLogDefinitions(payload: unknown): UserLogDefinitions {
-  if (!isPlainObject(payload)) return EMPTY_LOG_DEFINITIONS;
+  if (!isPlainObject(payload)) return { definitions: [], favorites: [] };
 
   const definitions: LogDefinitionRead[] = [];
   for (const entry of readColumnArray(payload.customLogDefinitions)) {
@@ -388,4 +490,31 @@ export function resolveLogDefinitionLabel(
 ): string | null {
   const match = definitions.definitions.find((definition) => definition.id === definitionId);
   return match?.label ?? null;
+}
+
+/**
+ * The same definitions, keyed by id, for a caller that resolves many.
+ *
+ * {@link resolveLogDefinitionLabel} scans the list once per lookup, which is
+ * free for the one-off but not for a page of entries: a request answering 500
+ * rows against a user's definitions pays that scan 500 times over. Build this
+ * once per request and each row is a hash lookup.
+ *
+ * It hands back the whole {@link LogDefinitionRead}, not just a label, because
+ * naming the entry is only half of what a reader needs — the field list is what
+ * turns a stored `{ dose: 50 }` into "50 mg" and a `select` value into a word,
+ * and that lives on the same definition the label came from.
+ *
+ * A definition id is unique per user, so a duplicate means a malformed payload
+ * rather than a choice; the first wins, which is the answer the linear scan
+ * already gave.
+ */
+export function createLogDefinitionIndex(
+  definitions: UserLogDefinitions,
+): Map<string, LogDefinitionRead> {
+  const index = new Map<string, LogDefinitionRead>();
+  for (const definition of definitions.definitions) {
+    if (!index.has(definition.id)) index.set(definition.id, definition);
+  }
+  return index;
 }

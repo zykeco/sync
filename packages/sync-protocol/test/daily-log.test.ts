@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  createLogDefinitionIndex,
   EMPTY_LOG_DEFINITIONS,
   isUserLogDefinitionId,
   readLogDefinitions,
@@ -116,6 +117,29 @@ describe('readLogEntry', () => {
     assert.equal(readLogEntry({ ...entryPayload, isoDate: '' }), null);
   });
 
+  // The server orders and compares entries on this string, so a day that is not
+  // shaped like `YYYY-MM-DD` would sort into an arbitrary position and then be
+  // presented as a real day. A malformed one is dropped exactly like a missing
+  // one rather than passed through.
+  it('returns null for an isoDate that is not shaped like a day', () => {
+    for (const isoDate of [
+      '2026-9-1',
+      '20260901',
+      '2026/09/01',
+      'not-a-date',
+      '2026-09-01T00:00',
+    ]) {
+      assert.equal(readLogEntry({ ...entryPayload, isoDate }), null);
+    }
+    assert.equal(readLogEntry({ ...entryPayload, isoDate: '2026-09-01' })?.isoDate, '2026-09-01');
+  });
+
+  // Shape only, on purpose: the app writes this column from a real date, so
+  // rejecting an impossible day here would drop a real row over a technicality.
+  it('accepts a well-shaped day without checking the calendar', () => {
+    assert.equal(readLogEntry({ ...entryPayload, isoDate: '2026-02-30' })?.isoDate, '2026-02-30');
+  });
+
   it('returns null for a non-object payload', () => {
     assert.equal(readLogEntry(null), null);
     assert.equal(readLogEntry('nope'), null);
@@ -150,7 +174,7 @@ describe('readLogDefinitions', () => {
       source: 'user',
       label: 'Sertralin 50 mg',
       category: 'medication',
-      fields: [{ id: 'dose', kind: 'dose', label: 'Dosis', unit: 'mg' }],
+      fields: [{ id: 'dose', kind: 'dose', label: 'Dosis', unit: 'mg', options: null }],
       affectsBaseline: false,
       favoriteOrder: 0,
       archivedAt: null,
@@ -174,17 +198,34 @@ describe('readLogDefinitions', () => {
     });
   });
 
-  it('maps the integer affectsBaseline column onto a boolean', () => {
-    const read = (affectsBaseline: unknown) =>
-      readLogDefinitions({
-        customLogDefinitions: JSON.stringify([{ id: 'a', affectsBaseline }]),
-      }).definitions[0]?.affectsBaseline;
+  const readAffectsBaseline = (affectsBaseline: unknown) =>
+    readLogDefinitions({
+      customLogDefinitions: JSON.stringify([{ id: 'a', affectsBaseline }]),
+    }).definitions[0]?.affectsBaseline;
 
-    assert.equal(read(1), true);
-    assert.equal(read(0), false);
-    assert.equal(read(null), null);
-    assert.equal(read(true), true);
-    assert.equal(read('yes'), null);
+  it('maps the integer affectsBaseline column onto a boolean', () => {
+    assert.equal(readAffectsBaseline(1), true);
+    assert.equal(readAffectsBaseline(0), false);
+    assert.equal(readAffectsBaseline(null), null);
+    assert.equal(readAffectsBaseline(true), true);
+    assert.equal(readAffectsBaseline(false), false);
+    assert.equal(readAffectsBaseline('yes'), null);
+  });
+
+  // The column holds 1, 0 or null and nothing else, so a number outside that set
+  // is corruption, not an unusual "true". Reading it as true would state
+  // confidently that the day is excluded from the user's baselines.
+  //
+  // Fed through the already-parsed column rather than a JSON string, because
+  // `JSON.stringify` turns NaN into null and would quietly weaken that case.
+  it('narrows an out-of-contract affectsBaseline to null rather than guessing true', () => {
+    const read = (affectsBaseline: unknown) =>
+      readLogDefinitions({ customLogDefinitions: [{ id: 'a', affectsBaseline }] }).definitions[0]
+        ?.affectsBaseline;
+
+    for (const value of [2, -1, 0.5, Number.NaN, Infinity, '1', '0', [], {}]) {
+      assert.equal(read(value), null);
+    }
   });
 
   it('reads a field label from every shape it travels in', () => {
@@ -204,11 +245,74 @@ describe('readLogDefinitions', () => {
     }).definitions[0];
 
     assert.deepEqual(definition?.fields, [
-      { id: 'dose', kind: 'dose', label: 'Dosis', unit: 'mg' },
-      { id: 'count', kind: 'count', label: 'daily_log.fields.count', unit: null },
-      { id: 'flat', kind: 'select', label: 'daily_log.fields.intensity', unit: null },
-      { id: 'plain', kind: 'time', label: 'Uhrzeit', unit: null },
-      { id: 'bare', kind: null, label: null, unit: null },
+      { id: 'dose', kind: 'dose', label: 'Dosis', unit: 'mg', options: null },
+      { id: 'count', kind: 'count', label: 'daily_log.fields.count', unit: null, options: null },
+      {
+        id: 'flat',
+        kind: 'select',
+        label: 'daily_log.fields.intensity',
+        unit: null,
+        options: null,
+      },
+      { id: 'plain', kind: 'time', label: 'Uhrzeit', unit: null, options: null },
+      { id: 'bare', kind: null, label: null, unit: null, options: null },
+    ]);
+  });
+
+  // A `select` entry stores only the option's `value`, so without this list a
+  // reader holding `{ intensity: 'heavy' }` can only echo the key back.
+  it("reads a select field's options from every shape they travel in", () => {
+    const fields = JSON.stringify([
+      {
+        id: 'intensity',
+        kind: 'select',
+        label: { kind: 'text', text: 'Intensität' },
+        options: [
+          // What the user typed onto their own definition.
+          { value: 'heavy', label: { kind: 'text', text: 'Schwer' } },
+          // Catalog wording lives in the dictionary, so only the key travels.
+          { value: 'light', label: { kind: 'i18n', key: 'daily_log.options.light' } },
+          // The engine catalog schema's flat spelling of the same thing.
+          { value: 'medium', labelKey: 'daily_log.options.medium' },
+          // A label with no value matches no stored entry, so it explains
+          // nothing and is dropped rather than listed as a loose word.
+          { label: { kind: 'text', text: 'orphan' } },
+          { value: '', label: 'empty' },
+          { value: 7, label: 'numeric' },
+          'not an option',
+          null,
+        ],
+      },
+      // Present but empty is not the same as absent: the field really offers
+      // nothing, and that reads as `[]`.
+      { id: 'empty_select', kind: 'select', options: [] },
+      // Every other kind has no options at all, which is `null`, not `[]`.
+      { id: 'dose', kind: 'dose', unit: 'mg' },
+      // A select whose options did not travel is indistinguishable from a
+      // non-select to a reader, and narrows the same way.
+      { id: 'bare_select', kind: 'select' },
+      { id: 'wrong_shape', kind: 'select', options: '["heavy"]' },
+    ]);
+    const definition = readLogDefinitions({
+      customLogDefinitions: JSON.stringify([{ id: 'usr_a', fields }]),
+    }).definitions[0];
+
+    assert.deepEqual(definition?.fields, [
+      {
+        id: 'intensity',
+        kind: 'select',
+        label: 'Intensität',
+        unit: null,
+        options: [
+          { value: 'heavy', label: 'Schwer' },
+          { value: 'light', label: 'daily_log.options.light' },
+          { value: 'medium', label: 'daily_log.options.medium' },
+        ],
+      },
+      { id: 'empty_select', kind: 'select', label: null, unit: null, options: [] },
+      { id: 'dose', kind: 'dose', label: null, unit: 'mg', options: null },
+      { id: 'bare_select', kind: 'select', label: null, unit: null, options: null },
+      { id: 'wrong_shape', kind: 'select', label: null, unit: null, options: null },
     ]);
   });
 
@@ -270,7 +374,7 @@ describe('readLogDefinitions', () => {
       favoriteLogDefinitions: ['usr_m3k1'],
     });
     assert.deepEqual(definitions[0]?.fields, [
-      { id: 'dose', kind: 'dose', label: null, unit: null },
+      { id: 'dose', kind: 'dose', label: null, unit: null, options: null },
     ]);
     assert.deepEqual(favorites, ['usr_m3k1']);
   });
@@ -289,6 +393,44 @@ describe('readLogDefinitions', () => {
     assert.deepEqual(readLogDefinitions(null), EMPTY_LOG_DEFINITIONS);
     assert.deepEqual(readLogDefinitions('nope'), EMPTY_LOG_DEFINITIONS);
     assert.deepEqual(readLogDefinitions([profilePayload]), EMPTY_LOG_DEFINITIONS);
+  });
+
+  // The regression this guards: an unreadable payload used to hand back the
+  // exported constant itself, so every empty read in the process was the same
+  // object. A caller that sorted or appended to what it believed was its own
+  // result silently rewrote every later one — and both MCP servers read the Log
+  // once per request inside a long-lived process, so the damage outlived the
+  // request that caused it.
+  it('hands every caller its own result, so mutating one cannot reach the next', () => {
+    const [parsed] = readLogDefinitions(profilePayload).definitions;
+    assert.ok(parsed);
+
+    const first = readLogDefinitions(null);
+    first.favorites.push('leaked');
+    first.definitions.push(parsed);
+
+    assert.deepEqual(readLogDefinitions(null), { definitions: [], favorites: [] });
+    assert.deepEqual(readLogDefinitions('nope'), { definitions: [], favorites: [] });
+    assert.deepEqual(readLogDefinitions({ name: 'Ada' }), { definitions: [], favorites: [] });
+    assert.deepEqual(EMPTY_LOG_DEFINITIONS, { definitions: [], favorites: [] });
+  });
+});
+
+describe('EMPTY_LOG_DEFINITIONS', () => {
+  // It is exported as the documented "nothing synced" value, so it is shared by
+  // the whole process. Shared and mutable is a trap; freezing turns a consumer's
+  // mistake into a throw at the mutation instead of a wrong answer somewhere
+  // else entirely.
+  it('is frozen, arrays included', () => {
+    assert.equal(Object.isFrozen(EMPTY_LOG_DEFINITIONS), true);
+    assert.equal(Object.isFrozen(EMPTY_LOG_DEFINITIONS.definitions), true);
+    assert.equal(Object.isFrozen(EMPTY_LOG_DEFINITIONS.favorites), true);
+
+    // Test files are ES modules, hence strict-mode code: the push throws rather
+    // than being silently ignored.
+    assert.throws(() => EMPTY_LOG_DEFINITIONS.favorites.push('usr_x'), TypeError);
+    assert.deepEqual(EMPTY_LOG_DEFINITIONS.favorites, []);
+    assert.deepEqual(EMPTY_LOG_DEFINITIONS.definitions, []);
   });
 });
 
@@ -316,5 +458,60 @@ describe('resolveLogDefinitionLabel', () => {
   it('returns null for an id the payload does not carry', () => {
     assert.equal(resolveLogDefinitionLabel('creatine', definitions), null);
     assert.equal(resolveLogDefinitionLabel('usr_gone', EMPTY_LOG_DEFINITIONS), null);
+  });
+});
+
+describe('createLogDefinitionIndex', () => {
+  it('keys the definitions by id', () => {
+    const index = createLogDefinitionIndex(readLogDefinitions(profilePayload));
+
+    assert.equal(index.size, 2);
+    assert.equal(index.get('usr_m3k1')?.label, 'Sertralin 50 mg');
+    assert.equal(index.get('magnesium')?.label, 'Magnesium abends');
+    assert.equal(index.get('creatine'), undefined);
+  });
+
+  // The whole definition, not just its label: naming the entry is only half of
+  // what a reader needs, and the field list is what turns a stored value into a
+  // measurement or a word.
+  it('carries the full definition, fields included', () => {
+    const index = createLogDefinitionIndex(readLogDefinitions(profilePayload));
+
+    assert.deepEqual(index.get('usr_m3k1')?.fields, [
+      { id: 'dose', kind: 'dose', label: 'Dosis', unit: 'mg', options: null },
+    ]);
+    assert.equal(index.get('usr_m3k1')?.affectsBaseline, false);
+    // The override is sparse, so its null still means "inherit from the catalog".
+    assert.equal(index.get('magnesium')?.fields, null);
+  });
+
+  it('answers exactly what the linear lookup answers', () => {
+    const parsed = readLogDefinitions(profilePayload);
+    const index = createLogDefinitionIndex(parsed);
+
+    for (const id of ['usr_m3k1', 'magnesium', 'creatine', 'usr_gone']) {
+      assert.equal(index.get(id)?.label ?? null, resolveLogDefinitionLabel(id, parsed));
+    }
+  });
+
+  // A definition id is unique per user, so a duplicate is a malformed payload
+  // rather than a choice — and the first wins, which is what the scan gave.
+  it('keeps the first of a duplicated id', () => {
+    const index = createLogDefinitionIndex(
+      readLogDefinitions({
+        customLogDefinitions: JSON.stringify([
+          { id: 'usr_a', label: 'first' },
+          { id: 'usr_a', label: 'second' },
+        ]),
+      }),
+    );
+
+    assert.equal(index.size, 1);
+    assert.equal(index.get('usr_a')?.label, 'first');
+  });
+
+  it('is empty for a payload that carries nothing', () => {
+    assert.equal(createLogDefinitionIndex(EMPTY_LOG_DEFINITIONS).size, 0);
+    assert.equal(createLogDefinitionIndex(readLogDefinitions(null)).size, 0);
   });
 });
