@@ -1,4 +1,20 @@
-import { blob, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { blob, customType, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+
+/**
+ * A record id: an integer (an old client's row PK) or a string (a UUID or a
+ * natural key). Declared `blob` so SQLite applies no type affinity: an integer
+ * stays an integer and a string stays a string. An INTEGER column would turn
+ * `"5"` into `5`, a TEXT column `5` into `"5"`, and old clients validate acks
+ * against integer ids. Integers are bound as BigInt so they are stored as
+ * INTEGER, not REAL; libsql returns them as numbers.
+ */
+export const recordId = customType<{ data: number | string; driverData: number | bigint | string }>(
+  {
+    dataType: () => 'blob',
+    toDriver: (value) => (typeof value === 'number' ? BigInt(value) : value),
+    fromDriver: (value) => (typeof value === 'bigint' ? Number(value) : value),
+  },
+);
 
 export const blobs = sqliteTable('blobs', {
   id: text('id').primaryKey(),
@@ -25,7 +41,7 @@ export const records = sqliteTable(
   'records',
   {
     collection: text('collection').notNull(),
-    id: integer('id').notNull(),
+    id: recordId('id').notNull(),
     updatedAt: integer('updated_at').notNull(),
     payloadVersion: integer('payload_version').notNull().default(1),
     payload: text('payload', { mode: 'json' }).notNull(),

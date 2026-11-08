@@ -1,10 +1,11 @@
-import type { RecordWrite } from '@zykeco/sync-protocol';
+import type { RecordId, RecordWrite } from '@zykeco/sync-protocol';
 
 /**
  * The single, collection-agnostic store backing all synced data. Every
  * collection (daily metrics, activities, sleep sessions, …) shares one table
  * keyed by `(collection, id)`; the domain shape lives inside each record's
- * JSON `payload` / `attachment` and is owned by the client.
+ * JSON `payload` / `attachment` and is owned by the client. Ids keep their
+ * type: integer ids come back as numbers, string ids as strings.
  */
 export interface RecordsStore {
   /**
@@ -17,9 +18,9 @@ export interface RecordsStore {
     collection: string,
     rows: readonly RecordWrite[],
     serverNowMs: number,
-  ): Promise<number[]>;
+  ): Promise<RecordId[]>;
   /** Hard-deletes rows by id within `collection`. Returns the ids actually removed. */
-  deleteBatch(collection: string, ids: readonly number[]): Promise<number[]>;
+  deleteBatch(collection: string, ids: readonly RecordId[]): Promise<RecordId[]>;
   /** Hard-deletes every record across all collections. Returns the count deleted. */
   wipeAll(): Promise<number>;
 }

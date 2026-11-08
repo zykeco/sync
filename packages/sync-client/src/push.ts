@@ -1,4 +1,9 @@
-import { DeletionsBatchAck, RecordsBatchAck, type RecordWrite } from '@zykeco/sync-protocol';
+import {
+  DeletionsBatchAck,
+  RecordsBatchAck,
+  type RecordId,
+  type RecordWrite,
+} from '@zykeco/sync-protocol';
 
 import { fetchJson, type FetchAdapter } from './http.js';
 import { SyncClientError } from './errors.js';
@@ -12,11 +17,11 @@ import { SyncClientError } from './errors.js';
 export type SyncData = Record<string, RecordWrite[]>;
 
 /** Record ids to hard-delete, keyed by collection name. Executed before upserts. */
-export type SyncDeletions = Record<string, number[]>;
+export type SyncDeletions = Record<string, RecordId[]>;
 
 export interface PushResult {
-  stored: Record<string, number[]>;
-  deleted: Record<string, number[]>;
+  stored: Record<string, RecordId[]>;
+  deleted: Record<string, RecordId[]>;
   serverNowMs: number;
 }
 
@@ -27,12 +32,12 @@ export type PushProgress =
   | { phase: 'pushed'; collection: string; stored: number };
 
 interface BatchAckShape {
-  stored: number[];
+  stored: RecordId[];
   serverNowMs: number;
 }
 
 interface DeleteAckShape {
-  deleted: number[];
+  deleted: RecordId[];
   serverNowMs: number;
 }
 
@@ -61,7 +66,7 @@ async function deleteOne(
   baseUrl: string,
   credential: string,
   collection: string,
-  ids: number[],
+  ids: RecordId[],
   onProgress?: (event: PushProgress) => void,
 ): Promise<{ collection: string; ack: DeleteAckShape }> {
   onProgress?.({ phase: 'deleting', collection, count: ids.length });

@@ -5,6 +5,7 @@ import {
   type LogDefinitionRead,
   readLogDefinitions,
   readLogEntry,
+  RecordId,
   renderPreferenceInstructions,
   type UserLogDefinitions,
 } from '@zykeco/sync-protocol';
@@ -24,7 +25,7 @@ const IsoDate = Type.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' });
 const UnixMs = Type.Integer({ minimum: 0 });
 
 interface RecordRow {
-  id: number;
+  id: RecordId;
   updatedAt: number;
   payloadVersion: number;
   payload: unknown;
@@ -346,7 +347,9 @@ export function buildTools(
         {
           fromUtcMs: Type.Optional(UnixMs),
           toUtcMs: Type.Optional(UnixMs),
-          deviceId: Type.Optional(Type.Integer()),
+          deviceId: Type.Optional(
+            Type.Union([Type.Integer(), Type.String({ minLength: 1, maxLength: 128 })]),
+          ),
           cursor: Type.Optional(UnixMs),
           limit: Limit,
         },
@@ -355,7 +358,7 @@ export function buildTools(
       async handler(args: {
         fromUtcMs?: number;
         toUtcMs?: number;
-        deviceId?: number;
+        deviceId?: number | string;
         cursor?: number;
         limit?: number;
       }) {
@@ -608,12 +611,9 @@ export function buildTools(
     {
       name: 'get_activity',
       description:
-        'Return a single activity by id, including its heart-rate samples (the `attachment`).',
-      inputSchema: Type.Object(
-        { id: Type.Integer({ minimum: 0 }) },
-        { additionalProperties: false },
-      ),
-      async handler(args: { id: number }) {
+        'Return a single activity by id (an integer or a string id, as listed), including its heart-rate samples (the `attachment`).',
+      inputSchema: Type.Object({ id: RecordId }, { additionalProperties: false }),
+      async handler(args: { id: RecordId }) {
         const rows = await db
           .select({
             id: records.id,

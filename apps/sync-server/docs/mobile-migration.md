@@ -34,7 +34,7 @@ Every row in a `batch` request is a `RecordEnvelope`:
 
 ```jsonc
 {
-  "id": 12345,             // integer — your existing local PK, sent as-is (see §2)
+  "id": 12345,             // integer PK or string id (1–128 chars), sent as-is (see §2)
   "updatedAt": 1718000000000, // unix ms; drives last-write-wins
   "payloadVersion": 1,     // integer >= 1; bump when the payload shape changes
   "payload": { ... },      // the entire domain object (owned by the app)
@@ -47,7 +47,7 @@ server. **Everything inside `payload` / `attachment` is opaque to the server** �
 the app needs there.
 
 `batch` request body: `{ "rows": RecordEnvelope[] }` (max 500 per batch).
-`delete` request body: `{ "ids": number[] }` (max 500 per batch).
+`delete` request body: `{ "ids": (number | string)[] }` (max 500 per batch).
 
 ### Responses
 
@@ -77,8 +77,10 @@ Posting to any other collection returns **404**. `user_profile` is a singleton �
 
 ## 2. Ids
 
-Record ids are integers — send the app's existing local PK as-is. The id only needs to be
-unique **within** a collection (the server keys on `(collection, id)`), and it must be
+A record id is a non-negative integer (e.g. the app's existing local PK) or a string of 1–128
+characters (e.g. a UUID or a natural key), sent as-is. The server keeps the type: an integer
+comes back as an integer and a string as a string, and `5` and `"5"` are two different ids. The
+id only needs to be unique **within** a collection (the server keys on `(collection, id)`), and it must be
 **stable** for a given logical record across syncs, since last-write-wins matches on
 `(collection, id)`.
 
@@ -152,7 +154,7 @@ server will be permanently missing those records.
 - [ ] Swap per-entity endpoints for `POST /v1/sync/{collection}/batch` and `/delete`.
 - [ ] Wrap every entity as a `RecordEnvelope` (`id`, `updatedAt`, `payloadVersion`, `payload`,
       optional `attachment`).
-- [ ] Send the local integer PK as `id` (stable per `(collection, id)` across syncs).
+- [ ] Send a stable `id` (integer PK or string id) per `(collection, id)` across syncs.
 - [ ] Fold activity heart-rate into `activities` records as `attachment`; drop the
       `activity_heart_rate` sync path.
 - [ ] Always send the full payload, never deltas.
