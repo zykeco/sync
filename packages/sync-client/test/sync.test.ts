@@ -215,6 +215,33 @@ describe('createSyncClient', () => {
     expect(lastBatch).toBeGreaterThan(lastDelete);
   });
 
+  it('string ids push and delete next to integer ids, and 5 and "5" stay distinct', async () => {
+    const client = createSyncClient();
+    const uuid = '019a5e2c-7c1d-7b3e-9f00-1a2b3c4d5e6f';
+    const asInt = sampleActivity({ id: 5 });
+    const asText = sampleActivity({ id: '5' });
+    const asUuid = sampleActivity({ id: uuid });
+    const pushed = await client.sync({
+      url: srv.url,
+      secret: srv.writeSecret,
+      data: { activities: [asInt, asText, asUuid] },
+    });
+
+    expect(pushed.stored.activities).toEqual([5, '5', uuid]);
+    expect(srv.store.activities.map((r) => r.id)).toEqual([5, '5', uuid]);
+
+    const removed = await client.sync({
+      url: srv.url,
+      secret: srv.writeSecret,
+      data: {},
+      deletions: { activities: ['5', uuid] },
+    });
+
+    expect(removed.deleted.activities).toEqual(['5', uuid]);
+    // Only the string "5" went: the integer 5 is another record.
+    expect(srv.store.activities.map((r) => r.id)).toEqual([5]);
+  });
+
   it('setDefaultOptions validates and lets sync/wipe omit url+secret', async () => {
     const client = createSyncClient();
     await client.setDefaultOptions({ url: srv.url, secret: srv.writeSecret });

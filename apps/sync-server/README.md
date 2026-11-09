@@ -216,7 +216,7 @@ just re-requests with the static secret.)
 - **`daily_metrics`**, **`weekly_metrics`** — `{ id (PK), isoDate / weekStartIsoDate, metricKey, value, createdAt, updatedAt }`. Composite unique on `(date, metricKey)`.
 - **`sleep_sessions`** — schemaless envelope: `{ id (PK), isoDate, updatedAt, payloadVersion, payload (JSON) }`.
 
-All timestamps are epoch milliseconds. `id`s are client-generated integers (no autoincrement on the server).
+All timestamps are epoch milliseconds. `id`s are client-generated: a non-negative integer or a string of 1–128 characters (no autoincrement on the server; the type is kept, so `5` and `"5"` are different ids).
 
 ## Programmatic use
 

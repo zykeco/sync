@@ -1,5 +1,5 @@
 import type { RecordsStore } from '@zykeco/server-core';
-import type { RecordWrite } from '@zykeco/sync-protocol';
+import type { RecordId, RecordWrite } from '@zykeco/sync-protocol';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import type { Db } from '../db/client.js';
@@ -11,7 +11,7 @@ export function createRecordsStore(db: Db): RecordsStore {
       collection: string,
       rows: readonly RecordWrite[],
       serverNowMs: number,
-    ): Promise<number[]> {
+    ): Promise<RecordId[]> {
       if (rows.length === 0) return [];
       const values = rows.map((r) => ({
         collection,
@@ -44,7 +44,7 @@ export function createRecordsStore(db: Db): RecordsStore {
       return written.map((r) => r.id);
     },
 
-    async deleteBatch(collection: string, ids: readonly number[]): Promise<number[]> {
+    async deleteBatch(collection: string, ids: readonly RecordId[]): Promise<RecordId[]> {
       if (ids.length === 0) return [];
       // RETURNING reports the ids that actually existed and were removed —
       // ids with no matching row are silently absent rather than echoed back.

@@ -87,7 +87,7 @@ shape lives inside `payload`, so the app can evolve fields without a server rele
 type SyncData = Record<string, RecordWrite[]>; // keyed by collection name
 
 interface RecordWrite {
-  id: number; // the local integer PK; stable & unique per (collection, id)
+  id: number | string; // an integer PK or a string id (≤ 128 chars); stable & unique per (collection, id)
   updatedAt: number; // epoch ms, used as last-write-wins clock
   payloadVersion: number; // starts at 1
   payload: Record<string, unknown>; // the domain object — owned by the client
@@ -131,7 +131,7 @@ The server applies **last-write-wins**: an incoming row with `updatedAt <= store
 #### `SyncDeletions`
 
 ```ts
-type SyncDeletions = Record<string, number[]>; // collection → ids to hard-delete
+type SyncDeletions = Record<string, (number | string)[]>; // collection → ids to hard-delete
 ```
 
 Per-collection ids to hard-delete. Deletions are sent **before** upserts and are silently idempotent — deleting a non-existent id is not an error.
@@ -140,8 +140,8 @@ Per-collection ids to hard-delete. Deletions are sent **before** upserts and are
 
 ```ts
 interface PushResult {
-  stored: Record<string, number[]>; // collection → ids accepted
-  deleted: Record<string, number[]>; // collection → ids deleted
+  stored: Record<string, (number | string)[]>; // collection → ids accepted
+  deleted: Record<string, (number | string)[]>; // collection → ids deleted
   serverNowMs: number;
 }
 ```
