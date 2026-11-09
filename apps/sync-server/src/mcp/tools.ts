@@ -5,6 +5,7 @@ import {
   type LogDefinitionRead,
   readLogDefinitions,
   readLogEntry,
+  RECORD_ID_MAX_LENGTH,
   RecordId,
   renderPreferenceInstructions,
   type UserLogDefinitions,
@@ -348,7 +349,10 @@ export function buildTools(
           fromUtcMs: Type.Optional(UnixMs),
           toUtcMs: Type.Optional(UnixMs),
           deviceId: Type.Optional(
-            Type.Union([Type.Integer(), Type.String({ minLength: 1, maxLength: 128 })]),
+            Type.Union([
+              Type.Integer(),
+              Type.String({ minLength: 1, maxLength: RECORD_ID_MAX_LENGTH }),
+            ]),
           ),
           cursor: Type.Optional(UnixMs),
           limit: Limit,

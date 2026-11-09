@@ -1,6 +1,6 @@
 import { serve, type ServerType } from '@hono/node-server';
 import { Hono } from 'hono';
-import type { RecordWrite } from '@zykeco/sync-protocol';
+import type { RecordId, RecordWrite } from '@zykeco/sync-protocol';
 
 export interface TestServer {
   url: string;
@@ -73,7 +73,7 @@ export async function startTestServer(
     if (opts.batchDelayMs) await new Promise((r) => setTimeout(r, opts.batchDelayMs));
     const list = collection(c.req.param('collection'));
     const body = (await c.req.json()) as { rows: RecordWrite[] };
-    const stored: number[] = [];
+    const stored: RecordId[] = [];
     for (const w of body.rows) {
       const idx = list.findIndex((r) => r.id === w.id);
       if (idx >= 0) {
@@ -91,7 +91,7 @@ export async function startTestServer(
     if (!checkAuth(c.req.header('authorization'), 'write'))
       return c.json({ error: 'unauthorized' }, 401);
     const list = collection(c.req.param('collection'));
-    const body = (await c.req.json()) as { ids: number[] };
+    const body = (await c.req.json()) as { ids: RecordId[] };
     for (const id of body.ids) {
       const idx = list.findIndex((r) => r.id === id);
       if (idx >= 0) list.splice(idx, 1);
@@ -100,20 +100,25 @@ export async function startTestServer(
   });
 
   return new Promise<TestServer>((resolve) => {
-    const server: ServerType = serve({ fetch: app.fetch, port: 0 }, (info) => {
-      const url = `http://127.0.0.1:${info.port}`;
-      resolve({
-        url,
-        writeSecret,
-        readSecret,
-        requests,
-        store,
-        close: () =>
-          new Promise<void>((res, rej) => {
-            server.close((err) => (err ? rej(err) : res()));
-          }),
-      });
-    });
+    // Bound to the loopback address the client calls: on any-interface, another process holding
+    // 127.0.0.1:<port> would answer instead (a 404 from someone else's server).
+    const server: ServerType = serve(
+      { fetch: app.fetch, port: 0, hostname: '127.0.0.1' },
+      (info) => {
+        const url = `http://127.0.0.1:${info.port}`;
+        resolve({
+          url,
+          writeSecret,
+          readSecret,
+          requests,
+          store,
+          close: () =>
+            new Promise<void>((res, rej) => {
+              server.close((err) => (err ? rej(err) : res()));
+            }),
+        });
+      },
+    );
   });
 }
 
@@ -124,7 +129,7 @@ function newId(): number {
 
 export function sampleDailyMetric(
   overrides: {
-    id?: number;
+    id?: RecordId;
     updatedAt?: number;
     isoDate?: string;
     metricKey?: string;
@@ -148,7 +153,7 @@ export function sampleDailyMetric(
 
 export function sampleWeeklyMetric(
   overrides: {
-    id?: number;
+    id?: RecordId;
     updatedAt?: number;
     weekStartIsoDate?: string;
     metricKey?: string;
@@ -170,7 +175,7 @@ export function sampleWeeklyMetric(
 }
 
 export function sampleSleepSession(
-  overrides: { id?: number; updatedAt?: number; isoDate?: string } = {},
+  overrides: { id?: RecordId; updatedAt?: number; isoDate?: string } = {},
 ): RecordWrite {
   const now = overrides.updatedAt ?? Date.now();
   return {
@@ -190,7 +195,12 @@ export function sampleSleepSession(
 }
 
 export function sampleActivity(
-  overrides: { id?: number; updatedAt?: number; startedAtUtc?: number; heartRate?: number[] } = {},
+  overrides: {
+    id?: RecordId;
+    updatedAt?: number;
+    startedAtUtc?: number;
+    heartRate?: number[];
+  } = {},
 ): RecordWrite {
   const now = overrides.updatedAt ?? Date.now();
   return {
