@@ -57,9 +57,11 @@ export interface WebhookEngineDeps {
    */
   fetch: typeof fetch;
   /**
-   * The owner's send gate, shared with the server's wipe purge and endpoint
-   * changes (see `createSendGate`). Keep one per owner for as long as the
-   * process runs; default: one of this engine's own (`engine.exclusive`).
+   * The owner's send gate, shared with the server's wipe purge, endpoint
+   * changes and the sync writes that may hide the Ready Score (writes to
+   * `user_profile`), which all run in its exclusive section (see
+   * `createSendGate`). Keep one per owner for as long as the process runs;
+   * default: one of this engine's own (`engine.exclusive`).
    */
   gate?: SendGate;
   /** The clock (UTC ms); every time the engine writes comes from it. */
@@ -68,17 +70,26 @@ export interface WebhookEngineDeps {
   timeoutMs?: number;
   rowsPerDispatch?: number;
   /**
-   * A pre-check before every attempt; throw to refuse the target. A refusal
-   * counts as a failed attempt and sends nothing. Not a substitute for a
+   * A pre-check before every attempt, outside the send gate and bounded by
+   * the timeout; throw to refuse the target. A refusal (or no answer in time)
+   * counts as a failed attempt and sends nothing. The request goes out only
+   * to the URL it checked. Not a substitute for a
    * transport that enforces the policy on its connection (see {@link fetch}).
    */
   validateTarget?: (url: string) => void | Promise<void>;
   /**
    * While it answers true, nothing is sent and no attempt is used up (the
-   * backend's termination gate holds a blocked user's events).
+   * backend's termination gate holds a blocked user's events). Asked again
+   * inside the send gate right before the send, bounded by the timeout: keep
+   * it a fast lookup, and turn it on inside `exclusive` so no attempt is
+   * still sending once that section ends. Throwing or not answering in time
+   * holds.
    */
   hold?: () => boolean | Promise<boolean>;
-  /** Called after the engine disabled an endpoint (the backend sends a mail). */
+  /**
+   * Called after the engine disabled an endpoint (the backend sends a mail),
+   * outside the send gate: a slow notification never delays a purge.
+   */
   onEndpointDisabled?: (endpoint: WebhookEndpoint) => void | Promise<void>;
   newId?: () => string;
 }
@@ -318,9 +329,10 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
   }
 
   /**
-   * Everything that decides whether a delivery may go out now, read fresh:
-   * cancels it for good when it can never be sent, holds it (no attempt used)
-   * while the endpoint is disabled or the server holds its events.
+   * Whether a delivery may go out now, read fresh: cancels it for good when
+   * it can never be sent, holds it while the endpoint is disabled or the
+   * server holds the owner. The score visibility is read last, after every
+   * other await, so the answer is the one the send goes out under.
    */
   async function check(deliveryId: string): Promise<Checked> {
     const delivery = await store.getDelivery(deliveryId);
@@ -342,55 +354,99 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
       const cursor = await store.getCursor(endpoint.id);
       if (cursor?.epoch !== delivery.epoch) return refuse('epoch_changed');
     }
+    if (!endpoint.enabled || (await heldNow())) {
+      return { ok: false, result: { outcome: 'held', delivery } };
+    }
     // A body built while the score was shown must not go out once it is hidden
     // (the receiver gets `data.resync_required` instead).
     if (delivery.holdsScore && (await scoreHiddenNow())) return refuse('visibility_changed');
-    if (!endpoint.enabled || (await deps.hold?.())) {
-      return { ok: false, result: { outcome: 'held', delivery } };
-    }
     return { ok: true, delivery: { ...delivery, body: delivery.body }, endpoint };
   }
 
   /**
-   * One attempt of a pending delivery, now, inside the owner's send gate: a
-   * wipe purge or an endpoint change waits for it, and it waits for them. The
-   * delivery is checked again after every asynchronous step before the body
-   * reaches the transport, so a change that committed meanwhile (through the
-   * gate or not) stops it.
+   * The server's hold, bounded by the timeout: one that throws or does not
+   * answer in time holds the attempt (nothing is sent, no attempt used up).
    */
-  function attempt(deliveryId: string): Promise<AttemptResult> {
-    return gate.shared(async () => {
-      const first = await check(deliveryId);
-      if (!first.ok) return first.result;
+  async function heldNow(): Promise<boolean> {
+    if (!deps.hold) return false;
+    const hold = deps.hold;
+    let answer = true;
+    const refused = await withDeadline(async () => {
+      answer = await hold();
+    }, 'hold');
+    return refused !== null || answer;
+  }
 
-      let refused: string | null = null;
-      try {
-        await deps.validateTarget?.(first.endpoint.url);
-      } catch (err) {
-        refused = `target refused: ${err instanceof Error ? err.message : String(err)}`;
-      }
+  /** `fn`, or a refusal once `timeoutMs` has passed. */
+  async function withDeadline(fn: () => unknown, label: string): Promise<string | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        Promise.resolve()
+          .then(fn)
+          .then(
+            () => null,
+            (err: unknown) => `${label}: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+        new Promise<string>((resolve) => {
+          timer = setTimeout(
+            () => resolve(`${label}: no answer within ${timeoutMs} ms`),
+            timeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * One attempt of a pending delivery, now, in two steps.
+   *
+   * 1. Outside the send gate: a first check, then the target pre-check
+   *    (bounded by the timeout). A purge or an endpoint change never waits
+   *    for it.
+   * 2. Inside the gate's shared section: the final check (the server's hold
+   *    bounded by the timeout, the score visibility last), then the request,
+   *    then the result. Wipe purges, endpoint changes and writes that may hide
+   *    the score run in the exclusive section, so none of them can commit
+   *    between the final check and the send; every await in the section is
+   *    bounded (store reads, `hold`, the send timeout).
+   *
+   * `onEndpointDisabled` runs after the gate is released, bounded too.
+   */
+  async function attempt(deliveryId: string): Promise<AttemptResult> {
+    const first = await check(deliveryId);
+    if (!first.ok) return first.result;
+    const validated = first.endpoint.url;
+    const refusedTarget = deps.validateTarget
+      ? await withDeadline(() => deps.validateTarget!(validated), 'target refused')
+      : null;
+
+    let disabledEndpoint: string | null = null;
+    const result = await gate.shared(async (): Promise<AttemptResult> => {
       const checked = await check(deliveryId);
       if (!checked.ok) return checked.result;
       const { delivery, endpoint } = checked;
-      if (endpoint.url !== first.endpoint.url) refused ??= 'target changed during the check';
+      // The target was checked for another URL: never send there unchecked.
+      if (endpoint.url !== validated) return { outcome: 'held', delivery };
 
       const at = now();
-      const result = refused
-        ? { ok: false, statusCode: null, error: refused, excerpt: null }
+      const sent = refusedTarget
+        ? { ok: false, statusCode: null, error: refusedTarget, excerpt: null }
         : await send(endpoint, delivery, at);
       const attempts = delivery.attempts + 1;
       let record: AttemptRecord;
-      let disabled = false;
-      if (result.ok) {
+      if (sent.ok) {
         record = {
           delivery: {
             status: 'succeeded',
             attempts,
             nextAttemptAt: null,
             lastAttemptAt: at,
-            lastStatusCode: result.statusCode,
+            lastStatusCode: sent.statusCode,
             lastError: null,
-            responseExcerpt: result.excerpt,
+            responseExcerpt: sent.excerpt,
             deliveredAt: at,
           },
           endpoint: { lastSuccessAt: at, failingSince: null },
@@ -398,38 +454,44 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
       } else {
         const delay = DELIVERY_SCHEDULE_MS[attempts];
         const failingSince = endpoint.failingSince ?? at;
-        disabled = at - failingSince >= AUTO_DISABLE_AFTER_MS;
+        const disable = at - failingSince >= AUTO_DISABLE_AFTER_MS;
+        if (disable) disabledEndpoint = endpoint.id;
         record = {
           delivery: {
             status: delay === undefined ? 'failed' : 'pending',
             attempts,
             nextAttemptAt: delay === undefined ? null : at + delay,
             lastAttemptAt: at,
-            lastStatusCode: result.statusCode,
-            lastError: result.error,
-            responseExcerpt: result.excerpt,
+            lastStatusCode: sent.statusCode,
+            lastError: sent.error,
+            responseExcerpt: sent.excerpt,
             deliveredAt: null,
           },
           endpoint: {
             lastFailureAt: at,
             failingSince,
-            ...(disabled ? { enabled: false, disabledReason: 'failing' } : {}),
+            ...(disable ? { enabled: false, disabledReason: 'failing' } : {}),
           },
         };
       }
       await store.recordAttempt(delivery.id, record);
       const updated = (await store.getDelivery(delivery.id)) ?? delivery;
-      if (disabled) {
-        const after = await store.getEndpoint(endpoint.id);
-        if (after) await deps.onEndpointDisabled?.(after);
-      }
-      const outcome = result.ok
+      const outcome = sent.ok
         ? 'succeeded'
         : record.delivery.status === 'failed'
           ? 'failed'
           : 'retrying';
       return { outcome, delivery: updated };
     });
+
+    if (disabledEndpoint !== null && deps.onEndpointDisabled) {
+      const after = await store.getEndpoint(disabledEndpoint);
+      // Bounded and outside the gate: a stalled or failing notification
+      // neither blocks a purge nor the next tick.
+      const notify = deps.onEndpointDisabled;
+      if (after) await withDeadline(() => notify(after), 'disable notification');
+    }
+    return result;
   }
 
   /**

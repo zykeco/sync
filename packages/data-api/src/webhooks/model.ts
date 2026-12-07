@@ -111,7 +111,9 @@ export interface NewDelivery {
   /**
    * Whether the body names or holds a Ready Score record (built while the
    * score was shown). Such a delivery is cancelled, never sent, once the
-   * score is hidden.
+   * score is hidden: the engine reads the visibility inside the send gate
+   * right before the send, so the server must run the writes that may hide
+   * the score (sync writes to `user_profile`) in the gate's exclusive section.
    */
   holdsScore: boolean;
   /** The change range of a `records.changed` delivery (`(cursorFrom, cursorTo]`). */

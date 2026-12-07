@@ -847,6 +847,131 @@ describe('webhook send safety', () => {
     }
   });
 
+  it('reads the score visibility after every other await of the final check', async () => {
+    let during: () => Promise<void> = async () => undefined;
+    const t = await setup({
+      endpoint: { includeRecords: true },
+      engine: {
+        hold: async () => {
+          await during();
+          return false;
+        },
+      },
+    });
+    try {
+      await t.push('daily_metrics', [metric('ready_score', '2026-12-01', 70)]);
+      await t.engine.dispatch();
+      const [d] = t.memory.deliveries();
+      assert.equal(d!.holdsScore, true);
+      // The score is hidden while the final check (the second one) awaits the server's hold.
+      let checks = 0;
+      during = async () => {
+        if (++checks === 2) await t.push('user_profile', [rec(1, { scoreDisplayMode: 'hide' })]);
+      };
+      const result = await t.engine.attempt(d!.id);
+      assert.equal(result.outcome === 'cancelled' && result.reason, 'visibility_changed');
+      assert.equal(t.sent.length, 0);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('cancels a score body when a hide commits in the exclusive section before the send', async () => {
+    const t = await setup({ endpoint: { includeRecords: true } });
+    try {
+      await t.push('daily_metrics', [metric('ready_score', '2026-12-01', 70)]);
+      await t.engine.dispatch();
+      const [d] = t.memory.deliveries();
+      let open: () => void = () => undefined;
+      const opened = new Promise<void>((resolve) => (open = resolve));
+      let entered = false;
+      const hiding = t.engine.exclusive(async () => {
+        entered = true;
+        await opened;
+        await t.push('user_profile', [rec(1, { scoreDisplayMode: 'hide' })]);
+      });
+      while (!entered) await new Promise((r) => setImmediate(r));
+      // The first check passes (still shown); the send waits for the gate.
+      const attempting = t.engine.attempt(d!.id);
+      await new Promise((r) => setImmediate(r));
+      open();
+      await hiding;
+      const result = await attempting;
+      assert.equal(result.outcome === 'cancelled' && result.reason, 'visibility_changed');
+      assert.equal(t.sent.length, 0);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('never lets a stalled target check or disable notification block a purge', async () => {
+    let stallTarget = true;
+    let notified = false;
+    const t = await setup({
+      respond: () => new Response('', { status: 500 }),
+      engine: {
+        timeoutMs: 300,
+        validateTarget: () => (stallTarget ? new Promise<void>(() => undefined) : undefined),
+        onEndpointDisabled: () => {
+          notified = true;
+          return new Promise<void>(() => undefined);
+        },
+      },
+    });
+    try {
+      await t.push('activities', [rec('a1', { startedAtUtc: T0 })]);
+      await t.engine.dispatch();
+      const [d] = t.memory.deliveries();
+
+      // A purge that must finish well before the 300 ms timeout ends a stalled callback.
+      const purgesAtOnce = () =>
+        Promise.race([
+          t.engine.exclusive(async () => 'purged'),
+          new Promise((r) => setTimeout(() => r('blocked'), 100)),
+        ]);
+
+      // The target check hangs: a purge still runs at once, and the check times out.
+      const attempting = t.engine.attempt(d!.id);
+      await new Promise((r) => setImmediate(r));
+      assert.equal(await purgesAtOnce(), 'purged');
+      const r1 = await attempting;
+      assert.equal(r1.outcome, 'retrying');
+      assert.equal(r1.delivery!.lastError, 'target refused: no answer within 300 ms');
+      assert.equal(t.sent.length, 0);
+
+      // The disable notification hangs: the gate is free, and the attempt still ends.
+      assert.ok(!notified);
+      stallTarget = false;
+      t.memory.updateEndpoint('ep1', { failingSince: T0 - AUTO_DISABLE_AFTER_MS });
+      t.advance(DELIVERY_SCHEDULE_MS[1]!);
+      const second = t.engine.attempt(d!.id);
+      while (!notified) await new Promise((r) => setImmediate(r));
+      assert.equal(await purgesAtOnce(), 'purged');
+      const r2 = await second;
+      assert.equal(r2.outcome, 'retrying');
+      assert.equal((await t.memory.store.getEndpoint('ep1'))!.enabled, false);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('holds while the server hold does not answer in time', async () => {
+    const t = await setup({
+      engine: { timeoutMs: 50, hold: () => new Promise<boolean>(() => undefined) },
+    });
+    try {
+      await t.push('activities', [rec('a1', { startedAtUtc: T0 })]);
+      await t.engine.dispatch();
+      const [d] = t.memory.deliveries();
+      const result = await t.engine.attempt(d!.id);
+      assert.equal(result.outcome, 'held');
+      assert.equal(result.delivery!.attempts, 0);
+      assert.equal(t.sent.length, 0);
+    } finally {
+      t.close();
+    }
+  });
+
   it('holds everything without selecting rows while the server holds the owner', async () => {
     let held = true;
     const t = await setup({ engine: { hold: () => held } });

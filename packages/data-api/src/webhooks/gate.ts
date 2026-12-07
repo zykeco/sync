@@ -4,10 +4,17 @@
  *
  * - Every attempt runs in a **shared** section: from its last check of the
  *   delivery, through the request, to recording the result.
- * - A wipe purge and every endpoint change (URL, records, collections,
- *   events, delete, disable) run in an **exclusive** section. They wait for
- *   attempts in flight (bounded by the send timeout; a request already sent
- *   cannot be recalled), and no attempt starts until they are done.
+ * - Every write that may make a prepared send wrong runs in an **exclusive**
+ *   section: a wipe purge, every endpoint change (URL, records, collections,
+ *   events, delete, disable) and every sync write to `user_profile` (it may
+ *   hide the Ready Score). They wait for attempts in flight, and no attempt
+ *   starts until they are done.
+ *
+ * A shared section holds only store reads, the server's hold (bounded), the
+ * request (bounded by the send timeout; a request already sent cannot be
+ * recalled) and the result write. The engine runs the target pre-check and
+ * the disable notification outside it, so an exclusive section never waits
+ * for them.
  *
  * Fair in arrival order: a waiting exclusive section holds back shared
  * sections that arrive after it, so a steady stream of attempts cannot starve

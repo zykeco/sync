@@ -92,13 +92,19 @@ const engine = createWebhookEngine({
 });
 setInterval(() => void engine.tick(), 2000); // dispatch, then send what is due; single-flight
 
-// A wipe purge and every endpoint change run in the gate's exclusive section: they wait for an
-// attempt in flight, and no attempt starts before they commit.
+// Every write that may make a prepared send wrong runs in the gate's exclusive section: a wipe
+// purge, every endpoint change, every sync write to `user_profile` (it may hide the Ready Score)
+// and turning `hold` on. They wait for an attempt in flight, and no attempt sends before they commit.
 await gate.exclusive(() => store.purgeForWipe({ wipeId, deliveries: wipedDeliveries }));
+await gate.exclusive(() => pushRecords('user_profile', rows));
 ```
 
-`validateTarget` is an optional pre-check before every attempt (a refusal is a failed attempt). It
-cannot bind its answer to the connection the transport opens, so it never replaces a guarded `fetch`.
+An attempt checks the delivery, the endpoint and the score visibility a last time inside the gate,
+right before the send, with the visibility read last. Inside the gate it awaits only store reads,
+`hold` and the request, each bounded by the timeout. `validateTarget` (an optional pre-check, a
+refusal is a failed attempt) runs before the gate and `onEndpointDisabled` after it, both bounded
+too, so a stalled callback never blocks a purge. `validateTarget` cannot bind its answer to the
+connection the transport opens, so it never replaces a guarded `fetch`.
 
 - **The change feed is the outbox.** `dispatch` reads each enabled endpoint's changes since its
   cursor and, in one `commitDispatch` (a compare-and-swap on the endpoint's revision and cursor),
