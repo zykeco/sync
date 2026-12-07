@@ -128,6 +128,15 @@ describe('Assessment collections over sync, MCP and REST', () => {
     return result;
   }
 
+  it('list_assessments carries the description the Zyke Cloud copy repeats verbatim', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/list');
+    const { tools } = body.result as { tools: { name: string; description: string }[] };
+    assert.equal(
+      tools.find((t) => t.name === 'list_assessments')?.description,
+      "List weekly Assessment snapshots. The Assessment rates habits and fitness markers against reference values for the user's age and sex on a scale from -5.0 to +5.0 (0 meets the reference, positive is rated more favourably than the reference, negative less favourably), with a trend over the last 4 weeks and per-metric ratings. One row per Monday (weekStartIsoDate). Filter with from/to (YYYY-MM-DD, inclusive); set includeMetrics to false to omit the per-metric rows.",
+    );
+  });
+
   it('list_assessments answers newest first with the metrics nested', async () => {
     const result = await tool({});
     assert.notEqual(result.isError, true);
