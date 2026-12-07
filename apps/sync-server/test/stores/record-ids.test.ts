@@ -130,8 +130,15 @@ test('migrating an integer-era database keeps its rows, their integer ids and th
   );
   assert.deepEqual(
     indexes.map((i) => i.name),
-    ['records_activity_started_idx', 'records_hr_minute_idx'],
+    ['records_activity_started_idx', 'records_change_seq_idx', 'records_hr_minute_idx'],
   );
+
+  // The change feed migration numbers existing rows in arrival order (synced_at, then collection).
+  const seqs = await db.select({ id: records.id, changeSeq: records.changeSeq }).from(records);
+  assert.deepEqual(seqs.map((r) => [r.id, r.changeSeq]).sort(), [
+    [400, 2],
+    [700, 1],
+  ]);
 
   // Old clients keep working on the migrated table: an integer upsert updates the integer row.
   const store = createRecordsStore(db);

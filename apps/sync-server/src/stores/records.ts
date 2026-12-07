@@ -1,4 +1,8 @@
-import type { RecordsStore } from '@zykeco/server-core';
+import {
+  CHANGE_FEED_WIPE_BEGIN,
+  CHANGE_FEED_WIPE_END,
+  type RecordsStore,
+} from '@zykeco/server-core';
 import type { RecordId, RecordWrite } from '@zykeco/sync-protocol';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
@@ -56,8 +60,15 @@ export function createRecordsStore(db: Db): RecordsStore {
     },
 
     async wipeAll(): Promise<number> {
-      const result = await db.delete(records);
-      return result.rowsAffected;
+      // One transaction with the change feed's wipe statements: no tombstone per
+      // deleted row, the old tombstones cleared, and a new epoch, so a reader
+      // holding a cursor from before the wipe knows to start over.
+      return db.transaction(async (tx) => {
+        for (const statement of CHANGE_FEED_WIPE_BEGIN) await tx.run(sql.raw(statement));
+        const result = await tx.delete(records);
+        for (const statement of CHANGE_FEED_WIPE_END) await tx.run(sql.raw(statement));
+        return result.rowsAffected;
+      });
     },
   };
 }

@@ -1,4 +1,12 @@
-import { blob, customType, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import {
+  blob,
+  customType,
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+} from 'drizzle-orm/sqlite-core';
 
 /**
  * A record id: an integer (an old client's row PK) or a string (a UUID or a
@@ -54,11 +62,37 @@ export const records = sqliteTable(
     // this column traverse attachment overflow pages — a future pull cursor
     // should filter via a `(collection, synced_at)` index, not row scans.
     syncedAt: integer('synced_at').notNull().default(0),
+    // The change feed sequence (see `@zykeco/server-core` change-feed.ts),
+    // stamped by triggers on every write that really changed the row. The
+    // triggers and the backfill are hand-written in drizzle/0003_*.sql.
+    changeSeq: integer('change_seq').notNull().default(0),
   },
   (t) => ({
     pk: primaryKey({ columns: [t.collection, t.id] }),
+    changeSeqIdx: index('records_change_seq_idx').on(t.changeSeq),
   }),
 );
+
+/** A deleted record, kept for the change feed until pruned. Written by a trigger. */
+export const recordTombstones = sqliteTable(
+  'record_tombstones',
+  {
+    collection: text('collection').notNull(),
+    id: recordId('id').notNull(),
+    changeSeq: integer('change_seq').notNull(),
+    deletedAt: integer('deleted_at').notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.collection, t.id] }),
+    changeSeqIdx: index('record_tombstones_seq_idx').on(t.changeSeq),
+  }),
+);
+
+/** Change feed state: the sequence counter, the store epoch, the pruned sequence. */
+export const storeMeta = sqliteTable('store_meta', {
+  key: text('key').primaryKey(),
+  value: integer('value').notNull(),
+});
 
 // Read-path indexes live in the migration SQL, hand-written, because drizzle-kit
 // cannot codegen `json_extract(...)` expression indexes (it splits the call at
