@@ -1283,6 +1283,95 @@ describe('webhook routes', () => {
     }
   });
 
+  it('builds the answer before a hide commits, or with the score redacted, while the fence is asked', async () => {
+    const t = await setup({
+      endpoint: { includeRecords: true },
+      respond: () => new Response('', { status: 500 }),
+    });
+    try {
+      let answerFence: (fenced: boolean) => void = () => undefined;
+      let asked = false;
+      const app = new Hono();
+      app.route(
+        '/',
+        createWebhookRoutes({
+          authorize: () => ({
+            scopes: ['data:read', 'webhooks:read', 'webhooks:write'] as Scope[],
+          }),
+          open: () => ({
+            store: t.memory.store,
+            engine: t.engine,
+            management: t.memory.management,
+          }),
+          redactBodies: () =>
+            new Promise<boolean>((resolve) => {
+              asked = true;
+              answerFence = resolve;
+            }),
+          now: t.now,
+        }),
+      );
+      await t.push('daily_metrics', [metric('ready_score', '2026-12-01', 70)]);
+      await t.engine.tick();
+      const [d] = t.memory.deliveries();
+      assert.equal(d!.holdsScore, true);
+      const settle = () => new Promise((r) => setTimeout(r, 10));
+
+      for (const request of [
+        () => app.request('/v1/webhooks/ep1/deliveries'),
+        () => app.request(`/v1/webhooks/ep1/deliveries/${d!.id}/retry`, { method: 'POST' }),
+      ]) {
+        asked = false;
+        await t.push('user_profile', [rec(1, { scoreDisplayMode: 'show' }, t.now())]);
+        t.advance(1);
+        const answering = request();
+        while (!asked) await new Promise((r) => setImmediate(r));
+        // A hide arrives while the fence is being asked: it waits for the answer.
+        let hidden = false;
+        // Profile writes run in the exclusive section, as the contract requires.
+        const hiding = t.engine
+          .exclusive(() => t.push('user_profile', [rec(1, { scoreDisplayMode: 'hide' }, t.now())]))
+          .then(() => (hidden = true));
+        await settle();
+        assert.equal(hidden, false, 'the hide waits until the answer is built');
+        answerFence(false);
+        const res = await answering;
+        await hiding;
+        assert.ok(res.status === 200 || res.status === 202, String(res.status));
+        // Built before the hide: the score was shown then, so it may be in it.
+        assert.ok((await res.text()).includes('ready_score'));
+        t.advance(1);
+      }
+    } finally {
+      t.close();
+    }
+  });
+
+  it('hides the bodies when the fence does not answer in time', async () => {
+    const t = await setup();
+    try {
+      const app = new Hono();
+      app.route(
+        '/',
+        createWebhookRoutes({
+          authorize: () => ({ scopes: ['data:read', 'webhooks:read'] as Scope[] }),
+          open: () => ({ store: t.memory.store, engine: t.engine }),
+          redactBodies: () => new Promise<boolean>(() => undefined),
+          redactTimeoutMs: 30,
+        }),
+      );
+      await t.push('activities', [rec('a1', { startedAtUtc: T0 })]);
+      await t.engine.tick();
+      const log = (await (await app.request('/v1/webhooks/ep1/deliveries')).json()) as {
+        data: { body: unknown }[];
+      };
+      assert.equal(log.data.length, 1);
+      assert.equal(log.data[0]!.body, null);
+    } finally {
+      t.close();
+    }
+  });
+
   it('retries a failed test of a disabled endpoint', async () => {
     const t = await setup({
       endpoint: { enabled: false, disabledReason: 'failing' },

@@ -67,10 +67,14 @@ export interface WebhookRoutesDeps<P extends Principal = Principal> {
   /**
    * While it answers true, the delivery log shows no bodies and no response
    * excerpts, whatever the caller's scopes (the backend's wipe fence). Asked
-   * after the deliveries are read, right before the answer (outside the send
-   * gate), so a fence raised while a request reads still hides every body.
+   * inside the send gate after the deliveries are read, right before the
+   * answer is built, so both a fence raised while a request reads and a score
+   * hidden meanwhile are honoured. Keep it a fast lookup: it is bounded by
+   * `redactTimeoutMs`, and throwing or not answering in time hides the bodies.
    */
   redactBodies?: (c: Context, principal: P) => boolean | Promise<boolean>;
+  /** The bound of `redactBodies` (default 2000 ms). */
+  redactTimeoutMs?: number;
   /**
    * Called after an endpoint was created (the backend's security notice
    * mail). It cannot fail the request: an error is passed to `onError` and
@@ -370,8 +374,32 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
 
   const hasDataRead = (p: P) => p.scopes.includes('data:read');
 
-  const showBodies = async (c: Context, p: P) =>
-    hasDataRead(p) && !(deps.redactBodies && (await deps.redactBodies(c, p)));
+  /**
+   * Whether bodies may be shown: the caller has `data:read` and no fence is
+   * up. Run inside the send gate, so bounded: an error or no answer in time
+   * hides them.
+   */
+  const showBodies = async (c: Context, p: P): Promise<boolean> => {
+    if (!hasDataRead(p)) return false;
+    const redact = deps.redactBodies;
+    if (!redact) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        Promise.resolve()
+          .then(() => redact(c, p))
+          .then(
+            (fenced) => !fenced,
+            () => false,
+          ),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), deps.redactTimeoutMs ?? 2000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   const checkTarget = async (url: string) => {
     checkUrl(url);
@@ -519,26 +547,22 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
       }
       const cursor = query.cursor as string | undefined;
       const after = cursor === undefined ? null : decodePosition(cursor);
-      // The page and the score visibility from one view: a change that hides
-      // the score commits in the exclusive section, never in between.
-      const { page, scoreHidden } = await owner.engine.shared(async () => {
+      // The page, the wipe fence and the score visibility from one view, and
+      // the answer built in it: a hide commits in the exclusive section, never
+      // in between, and the fence is asked after the rows were read.
+      const answer = await owner.engine.shared(async () => {
         const page = await owner.store.listDeliveries(endpoint.id, { limit, after });
-        const scoreHidden = page.deliveries.some((d) => d.holdsScore)
-          ? await owner.engine.scoreHidden()
-          : false;
-        return { page, scoreHidden };
-      });
-      // After the reads, right before the answer: a wipe fence raised while
-      // the page was read still hides every body.
-      const bodies = await showBodies(c, principal);
-      return c.json(
-        {
+        const bodies = await showBodies(c, principal);
+        const scoreHidden =
+          bodies && page.deliveries.some((d) => d.holdsScore)
+            ? await owner.engine.scoreHidden()
+            : false;
+        return {
           data: page.deliveries.map((d) => deliveryView(d, { bodies, scoreHidden })),
           nextCursor: page.next ? encodePosition(page.next) : null,
-        },
-        200,
-        NO_STORE,
-      );
+        };
+      });
+      return c.json(answer, 200, NO_STORE);
     },
 
     'post /v1/webhooks/:id/deliveries/:deliveryId/retry': async ({ c, principal, owner }) => {
@@ -550,7 +574,7 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
       if (found.holdsRecords && !hasDataRead(principal)) {
         throw insufficient('retrying a delivery that holds records needs data:read as well');
       }
-      const queued = await owner.engine.exclusive(async () => {
+      const view = await owner.engine.exclusive(async () => {
         const endpoint = await endpointOr404(owner, id);
         const d = await owner.store.getDelivery(deliveryId);
         if (!d) throw notFound('no such delivery');
@@ -572,15 +596,15 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
           now: now(),
         });
         if (!requeued) throw deliveryExpired('the delivery can no longer be sent');
-        // Read in the gate: nothing can delete or change it before the answer.
+        // The answer is built in the gate: nothing can delete the row, and no
+        // hide can commit, before it; the fence is asked after the reads. A
+        // score delivery got this far only while the score is shown.
         const after = await owner.store.getDelivery(d.id);
         if (!after) throw notFound('no such delivery');
-        return after;
+        const bodies = await showBodies(c, principal);
+        return deliveryView(after, { bodies, scoreHidden: false });
       });
-      // After the reads, right before the answer (see the log). A score
-      // delivery got this far only while the gate saw the score shown.
-      const bodies = await showBodies(c, principal);
-      return c.json({ data: deliveryView(queued, { bodies, scoreHidden: false }) }, 202, NO_STORE);
+      return c.json({ data: view }, 202, NO_STORE);
     },
   };
 
