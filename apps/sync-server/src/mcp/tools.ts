@@ -5,9 +5,7 @@ import { RECORD_ID_MAX_LENGTH, RecordId } from '@zykeco/sync-protocol';
 import { COLLECTIONS } from '../collections.js';
 import type { Db } from '../db/client.js';
 import { inferValueType } from './metric-types.js';
-import type { PreferencesResolver } from './preferences.js';
 import type { ToolDefinition } from './server.js';
-import type { TimezoneResolver } from './timezones.js';
 
 const Limit = Type.Optional(Type.Integer({ minimum: 1, maximum: 500, default: 100 }));
 const IsoDate = Type.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' });
@@ -21,14 +19,11 @@ const UnixMs = Type.Integer({ minimum: 0 });
  *
  * This server keeps three answers of its own: metric keys as stored (no Load
  * aliases), no zone for an instant before the first timezone row, and its own
- * `valueType` rule. `_tz` and `_preferences` are accepted for existing callers:
- * each call reads the zones and the preferences in its own read transaction.
+ * `valueType` rule. Each call reads the zones and the preferences in its own
+ * read transaction and answers them with its result, so the dispatch filters
+ * and renders its guidance from the very preferences the SQL saw.
  */
-export function buildTools(
-  db: Db,
-  _tz?: TimezoneResolver,
-  _preferences?: PreferencesResolver,
-): ToolDefinition[] {
+export function buildTools(db: Db): ToolDefinition[] {
   const reader = createMcpReader(db.$client, {
     canonicalLoadKeys: false,
     zoneBeforeHistory: 'none',
