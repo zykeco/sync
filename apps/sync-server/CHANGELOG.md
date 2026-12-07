@@ -1,5 +1,20 @@
 # @zykeco/sync-server
 
+## 0.20.0
+
+### Minor Changes
+
+- [#52](https://github.com/zykeco/sync/pull/52) [`c5c0ac0`](https://github.com/zykeco/sync/commit/c5c0ac0c31f953989b8b584cfa492ee15f9e375f) Thanks [@ps73](https://github.com/ps73)! - The MCP tools now read through the read layer of `@zykeco/data-api`. New exports: `createMcpReader(client, options)`, the reads behind every MCP tool in the shapes the tools answer with (one read transaction per call with the profile and the timezone history), each answered as an `McpRead` that carries the preferences the read saw, and `isMcpRead`; `readInContext`, which reads with that context but needs no change feed in the store; `loadUserPreferences`; `withCanonicalMetricKey`, `METRIC_KEY_COLLECTIONS` and `TIMEZONES_STATEMENT`. The self-hosted server's MCP tools keep their names, schemas, descriptions and answers, with one change: while the user hides the Ready Score, its rows are filtered in SQL before the limit, so a page is filled from the rows behind them instead of coming back short; and a timezone row without a numeric `effectiveFrom` is left out of the history instead of decorating instants before the first valid row.
+
+- [#51](https://github.com/zykeco/sync/pull/51) [`510d497`](https://github.com/zykeco/sync/commit/510d497444a8369061f020f5657a4287e9a2504b) Thanks [@ps73](https://github.com/ps73)! - Mount the shared REST data API (`@zykeco/data-api`): `/v1/whoami`, `/v1/openapi.json` and every `/v1/data/*` endpoint, the same API Zyke Cloud serves, without webhooks. `READ_SECRET` and `WRITE_SECRET` grant `data:read`, and the new `API_KEYS` variable (`name:secret` pairs, each secret one bearer token of at least 32 characters, distinct from the other secrets and `MCP_TOKEN_SECRET`) adds read-only keys. `REST_API_ENABLED` takes `true` or `false` (default `true`, anything else stops startup); `false` leaves the paths unmounted. The sync routes now accept only an exact `Bearer <token>` header. Migrations now also create the data API's read indexes, and the server prunes change feed tombstones older than 90 days at start and daily. `zyke-sync-startup` keeps every `.env` line it does not own (such as `API_KEYS` and `MCP_*`) instead of rewriting the file with only its four keys, and never edits a line inside a multiline value. `.env.example` no longer ships usable placeholder secrets.
+
+### Patch Changes
+
+- Updated dependencies [[`c5c0ac0`](https://github.com/zykeco/sync/commit/c5c0ac0c31f953989b8b584cfa492ee15f9e375f)]:
+  - @zykeco/data-api@0.20.0
+  - @zykeco/sync-protocol@0.20.0
+  - @zykeco/server-core@0.20.0
+
 ## 0.19.0
 
 ### Patch Changes
