@@ -404,10 +404,15 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
             recordedAt: T0 + DAY,
             values: {},
           }),
+          rec('e3', { definitionId: 'magnesium', isoDate: '2026-12-01', values: {} }),
           rec('broken', { isoDate: 'yesterday' }),
         ]);
         const plain = await s.json('/v1/data/log-entries');
-        assert.deepEqual(ids(plain), ['e2', 'e1']);
+        // An entry without `recordedAt` is kept and sorts first within its day.
+        assert.deepEqual(ids(plain), ['e2', 'e1', 'e3']);
+        const e3 = (plain.data as Record<string, unknown>[])[2]!;
+        assert.equal(e3.recordedAt, null);
+        assert.equal(e3.recordedAtTz, null);
         assert.equal('definitions' in plain, false);
         const withDefs = await s.json('/v1/data/log-entries?include=definitions');
         const defs = withDefs.definitions as Record<string, { label: string }>;
@@ -478,6 +483,14 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
           metric('rhr', '2026-12-02', 49),
         ]);
         await s.h.remove('daily_metrics', ['ready_score:2026-12-02']);
+        await s.h.push('weekly_metrics', [
+          rec('ready_score:2026-11-30', {
+            weekStartIsoDate: '2026-11-30',
+            metricKey: 'ready_score',
+            value: 69,
+          }),
+          rec('rhr:2026-11-30', { weekStartIsoDate: '2026-11-30', metricKey: 'rhr', value: 50 }),
+        ]);
 
         const pages = await walk(s, '/v1/data/daily-metrics?limit=1');
         assert.deepEqual(
@@ -494,12 +507,17 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
           404,
           'not_found',
         );
-        const changes = await feed(s, null, 'include=records');
-        const changed = changes.data.map((c) => c.id);
-        assert.ok(
-          changed.every((id) => !String(id).startsWith('ready_score')),
-          String(changed),
-        );
+        assert.deepEqual(ids(await s.json('/v1/data/weekly-metrics')), ['rhr:2026-11-30']);
+        assert.deepEqual(ids(await s.json('/v1/data/records/weekly_metrics')), ['rhr:2026-11-30']);
+        for (const query of ['include=records', '']) {
+          const changes = await feed(s, null, query);
+          const changed = changes.data.map((c) => c.id);
+          assert.deepEqual(
+            changed,
+            [1, 'rhr:2026-12-01', 'rhr:2026-12-02', 'rhr:2026-11-30'],
+            `${query}: ${String(changed)}`,
+          );
+        }
         const collections = (await s.json('/v1/data/collections')).data as {
           name: string;
           count: number;
@@ -512,6 +530,7 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
         ]);
         assert.equal((await s.json('/v1/data/daily-metrics')).data instanceof Array, true);
         assert.equal(((await s.json('/v1/data/daily-metrics')).data as unknown[]).length, 4);
+        assert.equal(((await s.json('/v1/data/weekly-metrics')).data as unknown[]).length, 2);
       }),
     );
   });

@@ -226,7 +226,8 @@ export const LIST_RESOURCES: readonly ListResourceDef[] = [
   {
     name: 'log-entries',
     collection: 'log_entries',
-    sort: ['isoDate', 'recordedAt'],
+    // `recordedAt` is optional in the payload: an entry without one sorts first within its day.
+    sort: ['isoDate', { key: 'recordedAt', ifNull: 0 }],
     range: { key: 'isoDate', kind: 'date' },
     filters: (p) => [
       p.definition === undefined ? undefined : frag(`${jx('definitionId')} = ?`, p.definition),

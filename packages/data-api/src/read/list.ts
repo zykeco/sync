@@ -56,8 +56,13 @@ export interface ListResourceDef {
   /** The path segment under `/v1/data` (also binds cursors to the resource). */
   name: string;
   collection: Collection;
-  /** Payload keys the list is sorted by; the record id is the final tiebreaker. */
-  sort: readonly string[];
+  /**
+   * Payload keys the list is sorted by; the record id is the final tiebreaker.
+   * A key the payload may lack names the value it sorts as instead
+   * (`{ key, ifNull }`); a plain key is required, and a record without it
+   * cannot be ordered and is left out.
+   */
+  sort: readonly (string | { key: string; ifNull: number })[];
   range?: RangeDef;
   /** Extra conditions from the query (filters). */
   filters?: (params: ListParams) => (Frag | undefined)[];
@@ -127,7 +132,7 @@ const bindSortValue = (value: CursorValue, isId: boolean): SqlValue =>
 
 /**
  * One page of a typed resource, keyset-paginated over `(sort keys…, id)` in
- * one direction. Records whose sort keys are missing cannot be ordered and are
+ * one direction. Records whose required sort keys are missing cannot be ordered and are
  * left out. Score hiding runs in SQL, so a page is never short because of it
  * and the row count reveals nothing.
  */
@@ -141,7 +146,10 @@ export async function listResource(
   const conditions = rangeConditions(def, params);
   const ctx = await loadReadContext(client, { timezones: def.timezones ?? false });
 
-  const sortExprs = def.sort.map((key) => jx(key));
+  const sortExprs = def.sort.map((k) =>
+    typeof k === 'string' ? jx(k) : `coalesce(${jx(k.key)}, ${Number(k.ifNull)})`,
+  );
+  const requiredExprs = def.sort.flatMap((k) => (typeof k === 'string' ? [jx(k)] : []));
   const hidden = def.hideScores ? hiddenScoreFilter(ctx.prefs, jx('metricKey')) : null;
 
   const cursor =
@@ -154,7 +162,7 @@ export async function listResource(
   const dir = order === 'asc' ? 'ASC' : 'DESC';
   const where = and(
     frag('collection = ?', def.collection),
-    ...sortExprs.map((e) => frag(`${e} IS NOT NULL`)),
+    ...requiredExprs.map((e) => frag(`${e} IS NOT NULL`)),
     ...conditions,
     ...(def.filters?.(params) ?? []),
     hidden ? frag(hidden) : undefined,
