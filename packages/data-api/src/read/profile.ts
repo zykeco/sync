@@ -1,7 +1,7 @@
-import { hasUserPreferences } from '@zykeco/sync-protocol';
+import { hasUserPreferences, type UserPreferences } from '@zykeco/sync-protocol';
 
 import type { SqlClient } from '../sql.js';
-import { readSnapshot } from './context.js';
+import { readInContext, readSnapshot } from './context.js';
 import { recordOf } from './records.js';
 import { presentProfile } from './resources.js';
 
@@ -9,6 +9,15 @@ import { presentProfile } from './resources.js';
 export async function readProfile(client: SqlClient): Promise<Record<string, unknown> | null> {
   const { ctx } = await readSnapshot(client, []);
   return ctx.profile ? presentProfile(recordOf(ctx.profile)) : null;
+}
+
+/**
+ * The user's display preferences as `readUserPreferences` narrows them, all
+ * null when none were synced. Never rejects for a missing or malformed profile,
+ * and needs no change feed in the store.
+ */
+export async function loadUserPreferences(client: SqlClient): Promise<UserPreferences> {
+  return (await readInContext(client, [])).ctx.prefs;
 }
 
 /**

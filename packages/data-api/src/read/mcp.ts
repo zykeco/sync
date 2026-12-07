@@ -1,0 +1,516 @@
+import {
+  hasUserPreferences,
+  isCollection,
+  readLogEntry,
+  renderPreferenceInstructions,
+  type LogDefinitionRead,
+  type UserPreferences,
+} from '@zykeco/sync-protocol';
+
+import {
+  and,
+  bindId,
+  collectionLiteral,
+  frag,
+  jx,
+  marks,
+  type Frag,
+  type SqlClient,
+} from '../sql.js';
+import { readInContext, type ReadContext } from './context.js';
+import { METRIC_KEY_COLLECTIONS, metricKeyAliases, withCanonicalMetricKey } from './metric-keys.js';
+import { inferValueType } from './metric-types.js';
+import { finiteOrNull } from './normalize.js';
+import { hiddenScoreFilter } from './preferences.js';
+import { loadUserPreferences } from './profile.js';
+import { RECORD_COLUMNS, recordOf, type RecordRow } from './records.js';
+import { definitionIndex } from './resources.js';
+import { formatHmsFromSeconds, formatTzIso } from './transforms.js';
+
+/**
+ * The reads behind the MCP tools of both sync servers. The tools answer in their
+ * own shapes (rows as `{ id, ...payload }`, sleep sessions nested, numeric
+ * heart rate cursors, inclusive ranges), which differ from the REST resources,
+ * so they get their own functions here, built on the same read layer: one read
+ * transaction per call with the profile and the timezone history, the Load
+ * metric key aliases, the Daily Log narrowing and definitions, and score hiding
+ * in SQL.
+ */
+
+export const MCP_DEFAULT_LIMIT = 100;
+export const MCP_MAX_LIMIT = 500;
+
+/** Where the two servers' MCP tools answered differently before they shared this module. */
+export interface McpReadOptions {
+  /**
+   * Present legacy `body_load_*` metric keys as `load_*` and match both
+   * spellings in a `metricKey` filter (default true).
+   */
+  canonicalLoadKeys?: boolean | undefined;
+  /**
+   * How an instant before the first timezone row is decorated: with the oldest
+   * row's zone, the app's rule (`oldest`, default), or not at all (`none`).
+   */
+  zoneBeforeHistory?: 'oldest' | 'none' | undefined;
+  /** The `valueType` annotation of a metric key (default {@link inferValueType}). */
+  valueType?: ((metricKey: string) => unknown) | undefined;
+}
+
+export type McpFilterOp = 'eq' | 'gt' | 'gte' | 'lt' | 'lte';
+
+export interface McpFilter {
+  /** A top-level payload key of `[A-Za-z0-9_]`. */
+  key: string;
+  op: McpFilterOp;
+  value: string | number;
+}
+
+export interface McpQueryArgs {
+  collection: string;
+  filters?: readonly McpFilter[] | undefined;
+  limit?: number | undefined;
+}
+
+export interface McpTimezoneArgs {
+  since?: number | undefined;
+  until?: number | undefined;
+  limit?: number | undefined;
+}
+
+export interface McpDateRangeArgs {
+  isoDateFrom?: string | undefined;
+  isoDateTo?: string | undefined;
+  limit?: number | undefined;
+}
+
+export interface McpDailyMetricArgs extends McpDateRangeArgs {
+  metricKey?: string | undefined;
+}
+
+export interface McpWeeklyMetricArgs {
+  weekStartFrom?: string | undefined;
+  weekStartTo?: string | undefined;
+  metricKey?: string | undefined;
+  limit?: number | undefined;
+}
+
+export interface McpHeartRateArgs {
+  fromUtcMs?: number | undefined;
+  toUtcMs?: number | undefined;
+  deviceId?: number | string | undefined;
+  cursor?: number | undefined;
+  limit?: number | undefined;
+}
+
+export interface McpHrZoneArgs {
+  effectiveFromDate?: string | undefined;
+  limit?: number | undefined;
+}
+
+export interface McpActivityArgs {
+  startedFromUtcMs?: number | undefined;
+  startedToUtcMs?: number | undefined;
+  limit?: number | undefined;
+}
+
+export interface McpLogEntryArgs extends McpDateRangeArgs {
+  definitionId?: string | undefined;
+}
+
+export type McpRow = Record<string, unknown>;
+
+export type McpLogDefinition = Pick<LogDefinitionRead, 'label' | 'fields'>;
+
+export interface McpPreferencesView {
+  preferences: Pick<
+    UserPreferences,
+    'units' | 'weekStartsOn' | 'scoreDisplayMode' | 'language' | 'regionLocale' | 'pinnedMetrics'
+  >;
+  synced: boolean;
+  instructions: string;
+}
+
+export interface McpReader {
+  /** The user's display preferences (all null when none were synced). */
+  preferences(): Promise<UserPreferences>;
+  queryCollection(args: McpQueryArgs): Promise<{ rows: McpRow[] }>;
+  listUserTimezones(args: McpTimezoneArgs): Promise<{ rows: McpRow[] }>;
+  getUserProfile(): Promise<{ profile: McpRow | null }>;
+  getUserPreferences(): Promise<McpPreferencesView>;
+  listDailyMetrics(args: McpDailyMetricArgs): Promise<{ rows: McpRow[] }>;
+  listWeeklyMetrics(args: McpWeeklyMetricArgs): Promise<{ rows: McpRow[] }>;
+  listDailyStressBurden(args: McpDateRangeArgs): Promise<{ rows: McpRow[] }>;
+  listHeartRateMinute(
+    args: McpHeartRateArgs,
+  ): Promise<{ rows: McpRow[]; nextCursor: number | null }>;
+  listSleepSessions(args: McpDateRangeArgs): Promise<{ rows: McpRow[] }>;
+  listHrZoneHistory(args: McpHrZoneArgs): Promise<{ rows: McpRow[] }>;
+  listActivities(args: McpActivityArgs): Promise<{ rows: McpRow[] }>;
+  listLogEntries(
+    args: McpLogEntryArgs,
+  ): Promise<{ rows: McpRow[]; definitions: Record<string, McpLogDefinition> }>;
+  getActivity(args: { id: number | string }): Promise<{ activity: McpRow | null }>;
+}
+
+const OPS: Record<McpFilterOp, string> = { eq: '=', gt: '>', gte: '>=', lt: '<', lte: '<=' };
+
+function limitOf(n: number | undefined): number {
+  if (n === undefined) return MCP_DEFAULT_LIMIT;
+  return Math.min(Math.max(1, n), MCP_MAX_LIMIT);
+}
+
+/** MCP's row shape: the payload lifted next to the envelope `id` (a payload `id` wins). */
+function lift(r: RecordRow): McpRow {
+  return { id: r.id, ...r.payload };
+}
+
+interface Query {
+  collection: string;
+  where?: readonly (Frag | undefined)[];
+  orderBy?: readonly string[];
+  limit: number;
+  attachment?: boolean;
+  timezones?: boolean;
+}
+
+/** One read transaction: the rows of `query` with the profile, and the zones when asked for. */
+async function select(
+  client: SqlClient,
+  query: Query,
+): Promise<{ rows: RecordRow[]; ctx: ReadContext }> {
+  const where = and(
+    frag(`collection = ${collectionLiteral(query.collection)}`),
+    ...(query.where ?? []),
+  );
+  const columns = query.attachment ? `${RECORD_COLUMNS}, attachment` : RECORD_COLUMNS;
+  const order = query.orderBy?.length ? ` ORDER BY ${query.orderBy.join(', ')}` : '';
+  const { ctx, results } = await readInContext(
+    client,
+    [
+      {
+        sql: `SELECT ${columns} FROM records WHERE ${where.sql}${order} LIMIT ?`,
+        args: [...where.args, query.limit],
+      },
+    ],
+    { timezones: query.timezones ?? false },
+  );
+  return { ctx, rows: (results[0] ?? []).map(recordOf) };
+}
+
+const when = (value: unknown, condition: () => Frag): Frag | undefined =>
+  value === undefined || value === '' ? undefined : condition();
+
+export function createMcpReader(client: SqlClient, options: McpReadOptions = {}): McpReader {
+  const canonical = options.canonicalLoadKeys ?? true;
+  const zoneRule = options.zoneBeforeHistory ?? 'oldest';
+  const valueType = options.valueType ?? inferValueType;
+  const hidden = frag(hiddenScoreFilter(jx('metricKey')));
+
+  /** `metricKey` is `key`, or with the Load aliases any stored spelling of it. */
+  function metricKeyIs(key: string): Frag {
+    const keys = canonical ? metricKeyAliases(key) : [key];
+    return frag(`${jx('metricKey')} IN (${marks(keys.length)})`, ...keys);
+  }
+
+  function metricKeyed(row: McpRow): McpRow {
+    return canonical ? withCanonicalMetricKey(row) : row;
+  }
+
+  function metricRow(r: RecordRow): McpRow {
+    const row = metricKeyed(lift(r));
+    return { ...row, valueType: valueType(String(row.metricKey ?? '')) };
+  }
+
+  /** The instant as ISO 8601 with the offset in effect then, or null. */
+  function zoneIso(ctx: ReadContext, utcMs: number): string | null {
+    const zone = ctx.tz.resolveAt(utcMs);
+    if (!zone || (zoneRule === 'none' && zone.effectiveFrom > utcMs)) return null;
+    return formatTzIso(utcMs, zone.utcOffsetMinutes);
+  }
+
+  async function listMetrics(
+    collection: 'daily_metrics' | 'weekly_metrics',
+    dateKey: string,
+    from: string | undefined,
+    to: string | undefined,
+    metricKey: string | undefined,
+    limit: number | undefined,
+  ): Promise<{ rows: McpRow[] }> {
+    const date = jx(dateKey);
+    const { rows } = await select(client, {
+      collection,
+      where: [
+        when(from, () => frag(`${date} >= ?`, from!)),
+        when(to, () => frag(`${date} <= ?`, to!)),
+        when(metricKey, () => metricKeyIs(metricKey!)),
+        hidden,
+      ],
+      orderBy: [`${date} DESC`, `${jx('metricKey')} ASC`],
+      limit: limitOf(limit),
+    });
+    return { rows: rows.map(metricRow) };
+  }
+
+  /**
+   * A sleep session nested as `{ id, updatedAt, payload }`, its instants
+   * decorated with their zone and its durations as `hh:mm:ss`; a decoration is
+   * added only where its source value is a finite number.
+   */
+  function sleepSession(r: RecordRow, ctx: ReadContext): McpRow {
+    const payload = r.payload;
+    const decorated: McpRow = { ...payload };
+    const sleepOnsetS = finiteOrNull(payload.sleepOnsetS);
+    const wakeTimeS = finiteOrNull(payload.wakeTimeS);
+    const wasoS = finiteOrNull(payload.wasoS);
+    const restorativeSleepS = finiteOrNull(payload.restorativeSleepS);
+    const sleepDeficitS = finiteOrNull(payload.sleepDeficitS);
+    if (sleepOnsetS !== null) decorated.sleepOnsetTz = zoneIso(ctx, sleepOnsetS * 1000);
+    if (wakeTimeS !== null) decorated.wakeTimeTz = zoneIso(ctx, wakeTimeS * 1000);
+    if (wasoS !== null) decorated.wasoR = formatHmsFromSeconds(wasoS);
+    if (restorativeSleepS !== null) {
+      decorated.restorativeSleepR = formatHmsFromSeconds(restorativeSleepS);
+    }
+    if (sleepDeficitS !== null) decorated.sleepDeficitR = formatHmsFromSeconds(sleepDeficitS);
+    const cycles: unknown[] = Array.isArray(payload.cycles) ? payload.cycles : [];
+    decorated.cycles = cycles.map((c) => {
+      if (!c || typeof c !== 'object') return c;
+      const cycle = c as McpRow;
+      const startS = finiteOrNull(cycle.startS);
+      const endS = finiteOrNull(cycle.endS);
+      return {
+        ...cycle,
+        ...(startS !== null ? { startTz: zoneIso(ctx, startS * 1000) } : {}),
+        ...(endS !== null ? { endTz: zoneIso(ctx, endS * 1000) } : {}),
+      };
+    });
+    return { id: r.id, updatedAt: r.updatedAt, payload: decorated };
+  }
+
+  const reader: McpReader = {
+    preferences: () => loadUserPreferences(client),
+
+    async queryCollection(args) {
+      if (!isCollection(args.collection)) return { rows: [] };
+      const metricRows = METRIC_KEY_COLLECTIONS.has(args.collection);
+      const where = (args.filters ?? []).map((f) =>
+        metricRows && f.key === 'metricKey' && f.op === 'eq' && typeof f.value === 'string'
+          ? metricKeyIs(f.value)
+          : frag(`${jx(f.key)} ${OPS[f.op] ?? '='} ?`, f.value),
+      );
+      const { rows } = await select(client, {
+        collection: args.collection,
+        where: [...where, metricRows ? hidden : undefined],
+        limit: limitOf(args.limit),
+      });
+      return { rows: rows.map((r) => (metricRows ? metricKeyed(lift(r)) : lift(r))) };
+    },
+
+    async listUserTimezones(args) {
+      const ef = jx('effectiveFrom');
+      const { rows } = await select(client, {
+        collection: 'user_timezones',
+        where: [
+          when(args.since, () => frag(`${ef} >= ?`, args.since!)),
+          when(args.until, () => frag(`${ef} <= ?`, args.until!)),
+        ],
+        orderBy: [`${ef} DESC`],
+        limit: limitOf(args.limit),
+      });
+      return { rows: rows.map(lift) };
+    },
+
+    async getUserProfile() {
+      const { rows } = await select(client, { collection: 'user_profile', limit: 1 });
+      return { profile: rows[0] ? lift(rows[0]) : null };
+    },
+
+    async getUserPreferences() {
+      const prefs = await reader.preferences();
+      return {
+        // `rawUnits` is left out: `'default'` means something only to the
+        // device that wrote it, and `units` already holds the resolved value.
+        preferences: {
+          units: prefs.units,
+          weekStartsOn: prefs.weekStartsOn,
+          scoreDisplayMode: prefs.scoreDisplayMode,
+          language: prefs.language,
+          regionLocale: prefs.regionLocale,
+          pinnedMetrics: prefs.pinnedMetrics,
+        },
+        synced: hasUserPreferences(prefs),
+        instructions: renderPreferenceInstructions(prefs),
+      };
+    },
+
+    listDailyMetrics: (args) =>
+      listMetrics(
+        'daily_metrics',
+        'isoDate',
+        args.isoDateFrom,
+        args.isoDateTo,
+        args.metricKey,
+        args.limit,
+      ),
+
+    listWeeklyMetrics: (args) =>
+      listMetrics(
+        'weekly_metrics',
+        'weekStartIsoDate',
+        args.weekStartFrom,
+        args.weekStartTo,
+        args.metricKey,
+        args.limit,
+      ),
+
+    async listDailyStressBurden(args) {
+      const isoDate = jx('isoDate');
+      const { rows, ctx } = await select(client, {
+        collection: 'daily_stress_burden',
+        where: [
+          when(args.isoDateFrom, () => frag(`${isoDate} >= ?`, args.isoDateFrom!)),
+          when(args.isoDateTo, () => frag(`${isoDate} <= ?`, args.isoDateTo!)),
+        ],
+        orderBy: [`${isoDate} DESC`],
+        limit: limitOf(args.limit),
+        timezones: true,
+      });
+      return {
+        rows: rows.map((r) => {
+          const row = lift(r);
+          const peak = finiteOrNull(row.peakScoreUtc);
+          return { ...row, peakScoreTz: peak === null ? null : zoneIso(ctx, peak) };
+        }),
+      };
+    },
+
+    async listHeartRateMinute(args) {
+      const limit = limitOf(args.limit);
+      const minute = jx('minuteStartUtc');
+      const { rows, ctx } = await select(client, {
+        collection: 'heart_rate_minute',
+        where: [
+          when(args.fromUtcMs, () => frag(`${minute} >= ?`, args.fromUtcMs!)),
+          when(args.toUtcMs, () => frag(`${minute} <= ?`, args.toUtcMs!)),
+          when(args.deviceId, () => frag(`${jx('deviceId')} = ?`, args.deviceId!)),
+          when(args.cursor, () => frag(`${minute} > ?`, args.cursor!)),
+        ],
+        orderBy: [`${minute} ASC`],
+        limit,
+        timezones: true,
+      });
+      const decorated = rows.map((r) => {
+        const row = lift(r);
+        const m = finiteOrNull(row.minuteStartUtc);
+        return { ...row, minuteStartTz: m === null ? null : zoneIso(ctx, m) };
+      });
+      const last = rows.at(-1);
+      const lastMinute = last ? finiteOrNull(last.payload.minuteStartUtc) : null;
+      return { rows: decorated, nextCursor: rows.length === limit ? lastMinute : null };
+    },
+
+    async listSleepSessions(args) {
+      const isoDate = jx('isoDate');
+      const { rows, ctx } = await select(client, {
+        collection: 'sleep_sessions',
+        where: [
+          when(args.isoDateFrom, () => frag(`${isoDate} >= ?`, args.isoDateFrom!)),
+          when(args.isoDateTo, () => frag(`${isoDate} <= ?`, args.isoDateTo!)),
+        ],
+        orderBy: [`${isoDate} DESC`],
+        limit: limitOf(args.limit),
+        timezones: true,
+      });
+      return { rows: rows.map((r) => sleepSession(r, ctx)) };
+    },
+
+    async listHrZoneHistory(args) {
+      const eff = jx('effectiveFromIsoDate');
+      const { rows } = await select(client, {
+        collection: 'hr_zone_history',
+        where: [when(args.effectiveFromDate, () => frag(`${eff} >= ?`, args.effectiveFromDate!))],
+        orderBy: [`${eff} DESC`],
+        limit: limitOf(args.limit),
+      });
+      return { rows: rows.map(lift) };
+    },
+
+    async listActivities(args) {
+      const started = jx('startedAtUtc');
+      const { rows } = await select(client, {
+        collection: 'activities',
+        where: [
+          when(args.startedFromUtcMs, () => frag(`${started} >= ?`, args.startedFromUtcMs!)),
+          when(args.startedToUtcMs, () => frag(`${started} <= ?`, args.startedToUtcMs!)),
+        ],
+        orderBy: [`${started} DESC`],
+        limit: limitOf(args.limit),
+      });
+      return { rows: rows.map(lift) };
+    },
+
+    async listLogEntries(args) {
+      const isoDate = jx('isoDate');
+      const { rows, ctx } = await select(client, {
+        collection: 'log_entries',
+        where: [
+          when(args.isoDateFrom, () => frag(`${isoDate} >= ?`, args.isoDateFrom!)),
+          when(args.isoDateTo, () => frag(`${isoDate} <= ?`, args.isoDateTo!)),
+          when(args.definitionId, () => frag(`${jx('definitionId')} = ?`, args.definitionId!)),
+        ],
+        orderBy: [`${isoDate} DESC`, `${jx('recordedAt')} DESC`],
+        limit: limitOf(args.limit),
+        timezones: true,
+      });
+      const index = definitionIndex(ctx);
+      // The field metadata of the definitions the page names, once per
+      // definition rather than once per row. A Map, so an id such as
+      // `__proto__` stays a key; `Object.fromEntries` defines own properties.
+      const referenced = new Map<string, McpLogDefinition>();
+      const decorated = rows.flatMap((r) => {
+        const entry = readLogEntry(r.payload);
+        // A row the narrowing rejects has no day or no definition to present:
+        // it is dropped rather than shown with the raw value the check refused.
+        // The drop lands after LIMIT, so such a row leaves the page one short.
+        if (!entry) return [];
+        const definition = index.get(entry.definitionId);
+        if (definition && !referenced.has(entry.definitionId)) {
+          referenced.set(entry.definitionId, {
+            label: definition.label,
+            fields: definition.fields,
+          });
+        }
+        return [
+          {
+            // Payload keys this build has no name for travel as stored; every
+            // key the narrowing understands is restated from it, so a value it
+            // rejected cannot reappear.
+            ...lift(r),
+            definitionId: entry.definitionId,
+            isoDate: entry.isoDate,
+            recordedAt: entry.recordedAt,
+            values: entry.values,
+            source: entry.source,
+            createdAt: entry.createdAt,
+            updatedAt: entry.updatedAt,
+            recordedAtTz: entry.recordedAt === null ? null : zoneIso(ctx, entry.recordedAt),
+            definitionLabel: definition?.label ?? null,
+          },
+        ];
+      });
+      return { rows: decorated, definitions: Object.fromEntries(referenced) };
+    },
+
+    async getActivity(args) {
+      // The id as given: the integer 700 and the text "700" are different ids.
+      const { rows } = await select(client, {
+        collection: 'activities',
+        where: [frag('id = ?', bindId(args.id))],
+        limit: 1,
+        attachment: true,
+      });
+      const row = rows[0];
+      return { activity: row ? { ...lift(row), attachment: row.attachment ?? null } : null };
+    },
+  };
+  return reader;
+}

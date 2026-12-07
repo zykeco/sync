@@ -48,6 +48,17 @@ Score visibility, and answer `410 cursor_expired` once either changes.
 credential). `/v1/openapi.json` needs none. `gates` run after authorization and before every data
 handler.
 
+## MCP reads
+
+`createMcpReader(client, options)` holds the reads behind the MCP tools of both servers, in the
+shapes those tools answer with (rows as `{ id, ...payload }`, sleep sessions nested, a numeric heart
+rate cursor, inclusive ranges, at most 500 rows). The servers keep the tool names, schemas and
+descriptions and call it for every read: one read transaction per call with the profile and the
+timezone history, the Load metric key aliases, the Daily Log narrowing and a hidden Ready Score
+filtered in SQL. It needs only the `records` table, not the change feed. `options` carries the
+answers the two servers gave differently before they shared it: `canonicalLoadKeys`,
+`zoneBeforeHistory` and `valueType`.
+
 ## Endpoints
 
 | Endpoint                                                                                | Notes                                                        |

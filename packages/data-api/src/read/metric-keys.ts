@@ -23,6 +23,14 @@ export function metricKeyAliases(key: string): string[] {
     : [canonical];
 }
 
+/** A row with its `metricKey` under the current name; the same object when nothing changes. */
+export function withCanonicalMetricKey<T extends Record<string, unknown>>(row: T): T {
+  const key = row.metricKey;
+  if (typeof key !== 'string') return row;
+  const canonical = canonicalMetricKey(key);
+  return canonical === key ? row : { ...row, metricKey: canonical };
+}
+
 /** The collections whose rows carry a `metricKey`. */
 export const METRIC_KEY_COLLECTIONS: ReadonlySet<string> = new Set([
   'daily_metrics',

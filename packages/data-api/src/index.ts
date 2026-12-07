@@ -22,11 +22,41 @@ export { readChanges } from './read/changes.js';
 export type { Change, ChangesPage, ChangesParams } from './read/changes.js';
 export { listRawRecords, getRawRecord, parseRawFilter, MAX_RAW_FILTERS } from './read/raw.js';
 export { listCollections } from './read/collections.js';
-export { readProfile, readPreferences } from './read/profile.js';
-export { canonicalMetricKey, metricKeyAliases } from './read/metric-keys.js';
+export { readProfile, readPreferences, loadUserPreferences } from './read/profile.js';
+export {
+  canonicalMetricKey,
+  metricKeyAliases,
+  METRIC_KEY_COLLECTIONS,
+  withCanonicalMetricKey,
+} from './read/metric-keys.js';
 export { inferValueType, METRIC_VALUE_TYPES, type MetricValueType } from './read/metric-types.js';
 export { formatTzIso, formatHmsFromSeconds } from './read/transforms.js';
-export { createTimezoneResolver, type TimezoneResolver } from './read/timezones.js';
+export {
+  createTimezoneResolver,
+  TIMEZONES_STATEMENT,
+  type TimezoneResolver,
+  type TimezoneRow,
+} from './read/timezones.js';
+export { readInContext, type ReadContext } from './read/context.js';
+export { createMcpReader, MCP_DEFAULT_LIMIT, MCP_MAX_LIMIT } from './read/mcp.js';
+export type {
+  McpActivityArgs,
+  McpDailyMetricArgs,
+  McpDateRangeArgs,
+  McpFilter,
+  McpFilterOp,
+  McpHeartRateArgs,
+  McpHrZoneArgs,
+  McpLogDefinition,
+  McpLogEntryArgs,
+  McpPreferencesView,
+  McpQueryArgs,
+  McpReader,
+  McpReadOptions,
+  McpRow,
+  McpTimezoneArgs,
+  McpWeeklyMetricArgs,
+} from './read/mcp.js';
 
 export * from './webhooks/model.js';
 export * from './webhooks/signing.js';
