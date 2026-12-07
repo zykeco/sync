@@ -432,6 +432,87 @@ describe('createMcpReader', () => {
     assert.match(view.instructions, /never the 0-100 value/);
   });
 
+  it('lists Assessment snapshots newest first with their metrics nested', async () => {
+    const s = await createTestStore();
+    try {
+      const weeks = ['2026-11-16', '2026-11-23', '2026-11-30', '2026-12-07'];
+      await put(
+        s,
+        'assessment_snapshots',
+        weeks.map((w, i) =>
+          rec(w, { weekStartIsoDate: w, score: 1 + i / 10, calibrating: i === 0 ? 1 : 0 }),
+        ),
+      );
+      const anchors = { mLow: 78, zLow: 64, pLow: 52, pHigh: null, zHigh: null, mHigh: null };
+      await put(
+        s,
+        'assessment_metrics',
+        weeks.flatMap((w) => [
+          rec(`steps:${w}`, { weekStartIsoDate: w, metricKey: 'steps', ratingLong: 1 }),
+          rec(`rhr:${w}`, {
+            weekStartIsoDate: w,
+            metricKey: 'rhr',
+            ratingLong: 2,
+            anchors: w === '2026-12-07' ? JSON.stringify(anchors) : anchors,
+          }),
+        ]),
+      );
+      const reader = createMcpReader(s.client);
+
+      const all = (await reader.listAssessments({})).result.rows;
+      assert.deepEqual(
+        all.map((r) => r.weekStartIsoDate),
+        [...weeks].reverse(),
+      );
+      assert.equal(all[3]!.calibrating, true);
+      assert.equal(all[0]!.calibrating, false);
+      const newest = all[0]!.metrics as Record<string, unknown>[];
+      assert.deepEqual(
+        newest.map((m) => m.id),
+        ['rhr:2026-12-07', 'steps:2026-12-07'],
+      );
+      // Anchors the app sent as text arrive as an object.
+      assert.deepEqual(newest[0]!.anchors, anchors);
+
+      const page = (
+        await reader.listAssessments({ from: '2026-11-23', to: '2026-12-07', limit: 2 })
+      ).result.rows;
+      assert.deepEqual(
+        page.map((r) => r.weekStartIsoDate),
+        ['2026-12-07', '2026-11-30'],
+      );
+      assert.equal((page[1]!.metrics as unknown[]).length, 2);
+
+      const bare = (await reader.listAssessments({ to: '2026-11-23', includeMetrics: false }))
+        .result.rows;
+      assert.deepEqual(
+        bare.map((r) => r.weekStartIsoDate),
+        ['2026-11-23', '2026-11-16'],
+      );
+      assert.equal('metrics' in bare[0]!, false);
+    } finally {
+      s.close();
+    }
+  });
+
+  it('caps the Assessment page at 200 and defaults to 26', async () => {
+    const s = await createTestStore();
+    try {
+      const day = (i: number) => new Date(Date.UTC(2020, 0, 6) + i * 7 * 86_400_000);
+      const iso = (i: number) => day(i).toISOString().slice(0, 10);
+      await put(
+        s,
+        'assessment_snapshots',
+        Array.from({ length: 210 }, (_, i) => rec(iso(i), { weekStartIsoDate: iso(i) })),
+      );
+      const reader = createMcpReader(s.client);
+      assert.equal((await reader.listAssessments({})).result.rows.length, 26);
+      assert.equal((await reader.listAssessments({ limit: 500 })).result.rows.length, 200);
+    } finally {
+      s.close();
+    }
+  });
+
   it('returns no rows for an unknown collection', async () => {
     const read = await createMcpReader(store.client).queryCollection({ collection: 'nope' });
     assert.deepEqual(read.result, { rows: [] });
@@ -504,6 +585,7 @@ describe('createMcpReader on a store without the change feed', () => {
     const reader = createMcpReader(client as SqlClient);
     assert.equal((await reader.listDailyMetrics({})).result.rows.length, 1);
     assert.equal((await reader.listSleepSessions({})).result.rows.length, 0);
+    assert.equal((await reader.listAssessments({})).result.rows.length, 0);
     assert.equal((await loadUserPreferences(client)).language, 'de');
   });
 });

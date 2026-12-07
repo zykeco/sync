@@ -256,6 +256,23 @@ export function buildTools(db: Db): ToolDefinition[] {
     },
 
     {
+      name: 'list_assessments',
+      description:
+        "List weekly Assessment snapshots. The Assessment rates habits and fitness markers against reference values for the user's age and sex on a scale from -5.0 to +5.0 (0 meets the reference, plus is above, minus is below), with a trend over the last 4 weeks and per-metric ratings. One row per Monday (weekStartIsoDate). Filter with from/to (YYYY-MM-DD, inclusive); set includeMetrics to false to omit the per-metric rows.",
+      inputSchema: Type.Object(
+        {
+          from: Type.Optional(IsoDate),
+          to: Type.Optional(IsoDate),
+          includeMetrics: Type.Optional(Type.Boolean({ default: true })),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200, default: 26 })),
+        },
+        { additionalProperties: false },
+      ),
+      handler: (args: { from?: string; to?: string; includeMetrics?: boolean; limit?: number }) =>
+        reader.listAssessments(args),
+    },
+
+    {
       name: 'get_activity',
       description:
         'Return a single activity by id (an integer or a string id, as listed), including its heart-rate samples (the `attachment`).',

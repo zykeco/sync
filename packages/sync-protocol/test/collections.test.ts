@@ -7,6 +7,8 @@ describe('COLLECTIONS', () => {
   it('lists every collection the apps push, once', () => {
     assert.deepEqual([...COLLECTIONS].sort(), [
       'activities',
+      'assessment_metrics',
+      'assessment_snapshots',
       'body_state_events',
       'daily_metrics',
       'daily_stress_burden',
@@ -25,6 +27,8 @@ describe('COLLECTIONS', () => {
 
   it('isCollection accepts known names only', () => {
     assert.equal(isCollection('vo2max_calibrations'), true);
+    assert.equal(isCollection('assessment_snapshots'), true);
+    assert.equal(isCollection('assessment_metrics'), true);
     assert.equal(isCollection('daily_metric'), false);
     assert.equal(isCollection('__proto__'), false);
   });

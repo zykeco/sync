@@ -16,11 +16,12 @@ import {
   marks,
   type Frag,
   type SqlClient,
+  type SqlStatement,
 } from '../sql.js';
 import { readInContext, type ReadContext } from './context.js';
 import { METRIC_KEY_COLLECTIONS, metricKeyAliases, withCanonicalMetricKey } from './metric-keys.js';
 import { inferValueType } from './metric-types.js';
-import { finiteOrNull } from './normalize.js';
+import { finiteOrNull, flag, jsonText } from './normalize.js';
 import { hiddenScoreFilter } from './preferences.js';
 import { loadUserPreferences } from './profile.js';
 import { RECORD_COLUMNS, recordOf, type RecordRow } from './records.js';
@@ -117,6 +118,20 @@ export interface McpLogEntryArgs extends McpDateRangeArgs {
   definitionId?: string | undefined;
 }
 
+export interface McpAssessmentArgs {
+  /** First `weekStartIsoDate` (ISO date, inclusive). */
+  from?: string | undefined;
+  /** Last `weekStartIsoDate` (ISO date, inclusive). */
+  to?: string | undefined;
+  /** Nest the per-metric rows under each snapshot (default true). */
+  includeMetrics?: boolean | undefined;
+  /** Snapshots, newest first (default 26, at most 200). */
+  limit?: number | undefined;
+}
+
+export const MCP_ASSESSMENT_DEFAULT_LIMIT = 26;
+export const MCP_ASSESSMENT_MAX_LIMIT = 200;
+
 export type McpRow = Record<string, unknown>;
 
 export type McpLogDefinition = Pick<LogDefinitionRead, 'label' | 'fields'>;
@@ -177,6 +192,8 @@ export interface McpReader {
     args: McpLogEntryArgs,
   ): Promise<McpRead<{ rows: McpRow[]; definitions: Record<string, McpLogDefinition> }>>;
   getActivity(args: { id: number | string }): Promise<McpRead<{ activity: McpRow | null }>>;
+  /** Weekly Assessment snapshots, newest first, each with its metric rows unless left out. */
+  listAssessments(args: McpAssessmentArgs): Promise<McpRead<{ rows: McpRow[] }>>;
 }
 
 const OPS: Record<McpFilterOp, string> = { eq: '=', gt: '>', gte: '>=', lt: '<', lte: '<=' };
@@ -553,6 +570,54 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
         { activity: row ? { ...lift(row), attachment: row.attachment ?? null } : null },
         ctx,
       );
+    },
+
+    async listAssessments(args) {
+      const requested = args.limit ?? MCP_ASSESSMENT_DEFAULT_LIMIT;
+      const limit = Math.min(Math.max(1, requested), MCP_ASSESSMENT_MAX_LIMIT);
+      const week = jx('weekStartIsoDate');
+      const snapshotWhere = and(
+        frag(`collection = ${collectionLiteral('assessment_snapshots')}`),
+        frag(`${week} IS NOT NULL`),
+        when(args.from, () => frag(`${week} >= ?`, args.from!)),
+        when(args.to, () => frag(`${week} <= ?`, args.to!)),
+      );
+      const snapshots: SqlStatement = {
+        sql: `SELECT ${RECORD_COLUMNS} FROM records WHERE ${snapshotWhere.sql} ORDER BY ${week} DESC LIMIT ?`,
+        args: [...snapshotWhere.args, limit],
+      };
+      // The metric rows of exactly the weeks on the page, read in the same
+      // transaction, so a week the app rewrites between two reads cannot pair
+      // one week's snapshot with another computation's metrics.
+      const metrics: SqlStatement = {
+        sql:
+          `SELECT ${RECORD_COLUMNS} FROM records` +
+          ` WHERE collection = ${collectionLiteral('assessment_metrics')}` +
+          ` AND ${week} IN (SELECT ${week} FROM records WHERE ${snapshotWhere.sql} ORDER BY ${week} DESC LIMIT ?)` +
+          ` ORDER BY ${week} DESC, ${jx('metricKey')} ASC`,
+        args: [...snapshotWhere.args, limit],
+      };
+      const includeMetrics = args.includeMetrics ?? true;
+      const { ctx, results } = await readInContext(
+        client,
+        includeMetrics ? [snapshots, metrics] : [snapshots],
+      );
+      const byWeek = new Map<string, McpRow[]>();
+      for (const r of (results[1] ?? []).map(recordOf)) {
+        const row = lift(r);
+        if (Object.hasOwn(row, 'anchors')) row.anchors = jsonText(row.anchors);
+        const key = String(row.weekStartIsoDate);
+        const list = byWeek.get(key);
+        if (list) list.push(row);
+        else byWeek.set(key, [row]);
+      }
+      const rows = (results[0] ?? []).map(recordOf).map((r) => {
+        const row = lift(r);
+        if (Object.hasOwn(row, 'calibrating')) row.calibrating = flag(row.calibrating);
+        if (includeMetrics) row.metrics = byWeek.get(String(row.weekStartIsoDate)) ?? [];
+        return row;
+      });
+      return mcpRead({ rows }, ctx);
     },
   };
   return reader;

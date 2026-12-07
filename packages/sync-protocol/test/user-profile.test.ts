@@ -217,4 +217,21 @@ describe('renderPreferenceInstructions', () => {
     assert.match(hide, /Never state, imply or refer to a Ready Score/);
     assert.match(hide, /Sleep and Load remain available/);
   });
+
+  it('adds an Assessment line that follows the score mode', () => {
+    const render = (mode: string) =>
+      renderPreferenceInstructions(readUserPreferences({ scoreDisplayMode: mode }));
+
+    assert.match(render('numbers'), /Assessment .* signed value with one decimal/);
+    assert.match(render('wording'), /Assessment with its band word/);
+    // Hiding the Ready Score never withholds the Assessment.
+    assert.match(render('hide'), /Assessment with its band word/);
+    for (const mode of ['numbers', 'wording', 'hide']) {
+      assert.match(render(mode), /Never turn it into an age result or a risk statement/);
+    }
+    assert.doesNotMatch(
+      renderPreferenceInstructions(readUserPreferences({ language: 'en' })),
+      /Assessment/,
+    );
+  });
 });

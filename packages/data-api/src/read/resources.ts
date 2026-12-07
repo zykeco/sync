@@ -29,6 +29,30 @@ function metricRow(r: RecordRow): Record<string, unknown> {
   return { ...row, metricKey: key, valueType: key === null ? 'unknown' : inferValueType(key) };
 }
 
+/**
+ * `metricKey IN (...)` for the Assessment metrics. Their keys are their own
+ * vocabulary, so no daily-metric aliasing applies.
+ */
+function assessmentMetricFilter(params: ListParams): Frag | undefined {
+  if (!params.metric || params.metric.length === 0) return undefined;
+  const keys = [...new Set(params.metric)];
+  return frag(`${jx('metricKey')} IN (${marks(keys.length)})`, ...keys);
+}
+
+/** An Assessment snapshot: `calibrating` as a boolean. */
+export function assessmentSnapshotRow(r: RecordRow): Record<string, unknown> {
+  const row = flatten(r);
+  mapKeys(row, ['calibrating'], flag);
+  return row;
+}
+
+/** An Assessment metric: `anchors` as an object, also when the app sent it as text. */
+export function assessmentMetricRow(r: RecordRow): Record<string, unknown> {
+  const row = flatten(r);
+  mapKeys(row, ['anchors'], jsonText);
+  return row;
+}
+
 /** `name` + `Tz`: the instant (UTC ms) as ISO 8601 with the offset active then. */
 function addTz(
   row: Record<string, unknown>,
@@ -276,6 +300,21 @@ export const LIST_RESOURCES: readonly ListResourceDef[] = [
       addTz(row, ctx, [['recordedAtUtc', 'recordedAtTz']]);
       return row;
     },
+  },
+  {
+    name: 'assessments',
+    collection: 'assessment_snapshots',
+    sort: ['weekStartIsoDate'],
+    range: { key: 'weekStartIsoDate', kind: 'date' },
+    present: assessmentSnapshotRow,
+  },
+  {
+    name: 'assessment-metrics',
+    collection: 'assessment_metrics',
+    sort: ['weekStartIsoDate', 'metricKey'],
+    range: { key: 'weekStartIsoDate', kind: 'date' },
+    filters: (p) => [assessmentMetricFilter(p)],
+    present: assessmentMetricRow,
   },
   {
     name: 'timezones',

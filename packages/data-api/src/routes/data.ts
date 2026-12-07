@@ -238,6 +238,25 @@ const RESOURCE_DOCS = new Map<string, ResourceDocs>([
     },
   ],
   [
+    'assessments',
+    {
+      summary: 'Weekly Assessment snapshots',
+      schema: S.AssessmentSnapshot,
+      query: dateRange('weekStartIsoDate'),
+    },
+  ],
+  [
+    'assessment-metrics',
+    {
+      summary: 'Per-metric rows of the weekly Assessment',
+      schema: S.AssessmentMetric,
+      query: [
+        ...dateRange('weekStartIsoDate'),
+        { name: 'metric', kind: 'list', description: 'Only these Assessment metric keys' },
+      ],
+    },
+  ],
+  [
     'timezones',
     {
       summary: 'Timezone history',

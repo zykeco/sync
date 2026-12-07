@@ -329,6 +329,19 @@ const SCORE_GUIDANCE: Record<ScoreDisplayMode, string> = {
 };
 
 /**
+ * The weekly Assessment is not one of the composite scores: hiding the Ready
+ * Score never withholds it. It follows the same choice between a number and a
+ * word, so its line sits right after the score line.
+ */
+const ASSESSMENT_GUIDANCE: Record<ScoreDisplayMode, string> = {
+  numbers:
+    "The weekly Assessment (-5.0 to +5.0, 0 meets the reference for the user's age and sex) may be given as its signed value with one decimal, e.g. +2.4, together with its band word. Never turn it into an age result or a risk statement.",
+  wording:
+    'Describe the weekly Assessment with its band word (well ahead, ahead, on track, room to grow or day one) rather than its signed value. Never turn it into an age result or a risk statement.',
+  hide: 'Describe the weekly Assessment with its band word (well ahead, ahead, on track, room to grow or day one) rather than its signed value. Never turn it into an age result or a risk statement.',
+};
+
+/**
  * The guidance both MCP servers hand an AI client, as direct instructions rather
  * than a data dump — the caller receives the structured {@link UserPreferences}
  * alongside it.
@@ -347,6 +360,7 @@ export function renderPreferenceInstructions(prefs: UserPreferences): string {
   if (prefs.units.clock) lines.push(`- ${CLOCK_GUIDANCE[prefs.units.clock]}`);
   if (prefs.units.duration) lines.push(`- ${DURATION_GUIDANCE[prefs.units.duration]}`);
   if (prefs.scoreDisplayMode) lines.push(`- ${SCORE_GUIDANCE[prefs.scoreDisplayMode]}`);
+  if (prefs.scoreDisplayMode) lines.push(`- ${ASSESSMENT_GUIDANCE[prefs.scoreDisplayMode]}`);
   if (prefs.language) {
     lines.push(
       `- The app is in "${prefs.language}"; answer in that language unless asked otherwise.`,

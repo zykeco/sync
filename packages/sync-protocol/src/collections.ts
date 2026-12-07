@@ -24,6 +24,8 @@ export const COLLECTIONS = [
   'log_types',
   'body_state_events',
   'vo2max_calibrations',
+  'assessment_snapshots',
+  'assessment_metrics',
 ] as const;
 
 export type Collection = (typeof COLLECTIONS)[number];
