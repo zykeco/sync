@@ -10,6 +10,7 @@ export * as schemas from './schemas/index.js';
 export { listResource, getResource, DEFAULT_LIMIT, MAX_LIMIT } from './read/list.js';
 export type { ListParams, ListPage, ListResourceDef } from './read/list.js';
 export { LIST_RESOURCES, listResourceByName } from './read/resources.js';
+export { DATA_API_INDEXES } from './read/indexes.js';
 export { readChanges } from './read/changes.js';
 export type { Change, ChangesPage, ChangesParams } from './read/changes.js';
 export { listRawRecords, getRawRecord, parseRawFilter, MAX_RAW_FILTERS } from './read/raw.js';

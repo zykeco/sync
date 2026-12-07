@@ -35,7 +35,14 @@ app.route(
 ```
 
 The store is any object with a libsql-style `batch(statements, 'read')`. It needs the `records` table
-with the change feed installed (`CHANGE_FEED_MIGRATION` from `@zykeco/server-core`).
+with the change feed installed (`CHANGE_FEED_MIGRATION` from `@zykeco/server-core`) and the read
+indexes of the typed lists (`DATA_API_INDEXES`, idempotent `CREATE INDEX IF NOT EXISTS` statements):
+run both in the server's migrations before mounting the routes. Without the indexes every page sorts
+its whole collection.
+
+Every request reads in one `batch(..., 'read')`: the score visibility, the rows it filters and the
+cursor state always come from one snapshot. Cursors are bound to the store epoch and to the Ready
+Score visibility, and answer `410 cursor_expired` once either changes.
 
 `scope` is `'data:read'` for every `/v1/data/*` endpoint and `null` for `/v1/whoami` (any valid
 credential). `/v1/openapi.json` needs none. `gates` run after authorization and before every data

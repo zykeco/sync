@@ -12,7 +12,13 @@ import {
 import type { RecordId, RecordWrite } from '@zykeco/sync-protocol';
 import { Hono } from 'hono';
 
-import { apiErrorResponse, createDataRoutes, type Principal, type Scope } from '../src/index.js';
+import {
+  apiErrorResponse,
+  createDataRoutes,
+  DATA_API_INDEXES,
+  type Principal,
+  type Scope,
+} from '../src/index.js';
 import type { ConformanceHarness } from '../src/conformance/index.js';
 
 /** The `records` table as the servers create it (blob id: no affinity). */
@@ -38,11 +44,14 @@ export interface TestStore {
   close(): void;
 }
 
-/** A temp-file store with the change feed installed (a `file:` URL, as both servers use). */
+/**
+ * A temp-file store with the change feed and the read indexes installed (a
+ * `file:` URL, as both servers use).
+ */
 export async function createTestStore(): Promise<TestStore> {
   const dir = mkdtempSync(join(tmpdir(), 'data-api-'));
   const client = createClient({ url: `file:${join(dir, 'store.db')}` });
-  await client.batch([...RECORDS_DDL, ...CHANGE_FEED_MIGRATION], 'write');
+  await client.batch([...RECORDS_DDL, ...CHANGE_FEED_MIGRATION, ...DATA_API_INDEXES], 'write');
   return {
     client,
     close() {

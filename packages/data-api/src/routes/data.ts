@@ -38,6 +38,11 @@ export interface QueryParam {
   required?: boolean;
   /** For `list`: the allowed values (comma-separated or repeated). */
   values?: readonly string[];
+  /**
+   * For `list`: only repeated, never split on commas, values kept verbatim.
+   * For values that may contain a comma themselves (`filter=note:eq:a,b`).
+   */
+  repeatOnly?: boolean;
   /** For `string`: the allowed values. */
   enum?: readonly string[];
 }
@@ -339,7 +344,8 @@ export function dataRouteTable(): DataRoute[] {
         {
           name: 'filter',
           kind: 'list',
-          description: `Up to ${MAX_RAW_FILTERS} \`key:op:value\` filters on top-level payload keys, op one of eq, gt, gte, lt, lte. A value that reads as a number compares as one; quote it ("5") to compare as text.`,
+          repeatOnly: true,
+          description: `Up to ${MAX_RAW_FILTERS} \`key:op:value\` filters on top-level payload keys, op one of eq, gt, gte, lt, lte; repeat the parameter for more than one (a comma is part of the value). A value that reads as a number compares as one, and only with numbers; quote it ("5") to compare as text, and only with text.`,
         },
         { ...ORDER, description: 'Sort direction by id (default `asc`)' },
         LIMIT,
@@ -420,10 +426,12 @@ export function parseQuery(c: Context, params: readonly QueryParam[]): RouteInpu
       continue;
     }
     if (param.kind === 'list') {
-      const values = all
-        .flatMap((v) => v.split(','))
-        .map((v) => v.trim())
-        .filter(Boolean);
+      const values = param.repeatOnly
+        ? all.filter((v) => v !== '')
+        : all
+            .flatMap((v) => v.split(','))
+            .map((v) => v.trim())
+            .filter(Boolean);
       if (param.values) {
         const bad = values.find((v) => !param.values!.includes(v));
         if (bad !== undefined) {

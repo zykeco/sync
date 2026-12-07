@@ -1,4 +1,4 @@
-import type { UserPreferences } from '@zykeco/sync-protocol';
+import { hidesReadyScore, type UserPreferences } from '@zykeco/sync-protocol';
 import {
   STORE_META_CHANGE_SEQ,
   STORE_META_EPOCH,
@@ -14,23 +14,11 @@ export interface ReadContext {
   prefs: UserPreferences;
   profile: SqlRow | undefined;
   tz: TimezoneResolver;
+  /** Whether the Ready Score is hidden in this snapshot (cursors are bound to it). */
+  scoreHidden: boolean;
 }
 
-export async function loadReadContext(
-  client: SqlClient,
-  options: { timezones?: boolean } = {},
-): Promise<ReadContext> {
-  const statements = [PROFILE_STATEMENT, ...(options.timezones ? [TIMEZONES_STATEMENT] : [])];
-  const [profile, zones] = await client.batch(statements, 'read');
-  const profileRow = rowsOf(profile)[0];
-  return {
-    prefs: preferencesOf(profileRow),
-    profile: profileRow,
-    tz: createTimezoneResolver(rowsOf(zones)),
-  };
-}
-
-/** The change feed state, read in the same batch as the rows it describes. */
+/** The change feed state, read in the same snapshot as the rows it describes. */
 export interface StoreMeta {
   epoch: number;
   head: number;
@@ -48,5 +36,44 @@ export function storeMetaOf(rows: readonly SqlRow[]): StoreMeta {
     epoch: values.get(STORE_META_EPOCH) ?? 0,
     head: values.get(STORE_META_CHANGE_SEQ) ?? 0,
     prunedThrough: values.get(STORE_META_PRUNED_THROUGH) ?? 0,
+  };
+}
+
+export interface Snapshot {
+  ctx: ReadContext;
+  meta: StoreMeta;
+  /** The rows of each of the caller's statements, in order. */
+  results: SqlRow[][];
+}
+
+/**
+ * Every read of a request in one read transaction: the profile (preferences,
+ * Daily Log definitions), the change feed state, the timezone history when
+ * asked for, and the caller's own statements. One snapshot per request is what
+ * keeps the score visibility, the rows it filters and the cursor's epoch
+ * consistent with each other.
+ */
+export async function readSnapshot(
+  client: SqlClient,
+  statements: readonly SqlStatement[],
+  options: { timezones?: boolean } = {},
+): Promise<Snapshot> {
+  const head = [
+    PROFILE_STATEMENT,
+    META_STATEMENT,
+    ...(options.timezones ? [TIMEZONES_STATEMENT] : []),
+  ];
+  const results = await client.batch([...head, ...statements], 'read');
+  const profile = rowsOf(results[0])[0];
+  const prefs = preferencesOf(profile);
+  return {
+    ctx: {
+      prefs,
+      profile,
+      tz: createTimezoneResolver(options.timezones ? rowsOf(results[2]) : []),
+      scoreHidden: hidesReadyScore(prefs),
+    },
+    meta: storeMetaOf(rowsOf(results[1])),
+    results: results.slice(head.length).map(rowsOf),
   };
 }

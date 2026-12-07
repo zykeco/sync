@@ -1,9 +1,10 @@
 import type { Collection } from '@zykeco/sync-protocol';
 
 import {
-  assertCursorEpoch,
+  assertCursorState,
   decodeListCursor,
   encodeListCursor,
+  type CursorState,
   type CursorValue,
   type SortOrder,
 } from '../cursor.js';
@@ -11,15 +12,16 @@ import { badRequest, notFound } from '../errors.js';
 import {
   and,
   bindId,
+  collectionLiteral,
   frag,
   jx,
   marks,
-  rowsOf,
   type Frag,
   type SqlClient,
+  type SqlStatement,
   type SqlValue,
 } from '../sql.js';
-import { loadReadContext, META_STATEMENT, storeMetaOf, type ReadContext } from './context.js';
+import { readSnapshot, type ReadContext } from './context.js';
 import { hiddenScoreFilter } from './preferences.js';
 import { parseInstant, parseIsoDate } from './ranges.js';
 import { idCandidates, RECORD_COLUMNS, recordOf, type RecordRow } from './records.js';
@@ -127,6 +129,13 @@ function limitOf(params: ListParams): number {
   return limit;
 }
 
+/** The SQL expressions a resource is sorted by (the id follows them); its read index uses the same text. */
+export function sortExpressions(def: Pick<ListResourceDef, 'sort'>): string[] {
+  return def.sort.map((k) =>
+    typeof k === 'string' ? jx(k) : `coalesce(${jx(k.key)}, ${Number(k.ifNull)})`,
+  );
+}
+
 const bindSortValue = (value: CursorValue, isId: boolean): SqlValue =>
   isId ? bindId(value) : value;
 
@@ -144,13 +153,9 @@ export async function listResource(
   const limit = limitOf(params);
   const order: SortOrder = params.order ?? 'desc';
   const conditions = rangeConditions(def, params);
-  const ctx = await loadReadContext(client, { timezones: def.timezones ?? false });
 
-  const sortExprs = def.sort.map((k) =>
-    typeof k === 'string' ? jx(k) : `coalesce(${jx(k.key)}, ${Number(k.ifNull)})`,
-  );
+  const sortExprs = sortExpressions(def);
   const requiredExprs = def.sort.flatMap((k) => (typeof k === 'string' ? [jx(k)] : []));
-  const hidden = def.hideScores ? hiddenScoreFilter(ctx.prefs, jx('metricKey')) : null;
 
   const cursor =
     params.cursor === undefined
@@ -161,37 +166,43 @@ export async function listResource(
   const cmp = order === 'asc' ? '>' : '<';
   const dir = order === 'asc' ? 'ASC' : 'DESC';
   const where = and(
-    frag('collection = ?', def.collection),
+    frag(`collection = ${collectionLiteral(def.collection)}`),
     ...requiredExprs.map((e) => frag(`${e} IS NOT NULL`)),
     ...conditions,
     ...(def.filters?.(params) ?? []),
-    hidden ? frag(hidden) : undefined,
+    def.hideScores ? frag(hiddenScoreFilter(jx('metricKey'))) : undefined,
     after
       ? frag(
           `(${[...sortExprs, 'id'].join(', ')}) ${cmp} (${marks(after.length)})`,
           ...after.map((v, i) => bindSortValue(v, i === after.length - 1)),
         )
       : undefined,
+    // Implied by the row value above, but SQLite seeks only on a plain range:
+    // this bound starts a continuation at its position in the index instead of
+    // walking every record before it.
+    after
+      ? frag(`${sortExprs[0]} ${cmp}= ?`, bindSortValue(after[0]!, after.length === 1))
+      : undefined,
   );
   const select = [RECORD_COLUMNS, ...sortExprs.map((e, i) => `${e} AS s${i}`)].join(', ');
   const orderBy = [...sortExprs.map((_, i) => `s${i} ${dir}`), `id ${dir}`].join(', ');
 
-  // The epoch is read in the same snapshot as the rows, so a cursor is checked
-  // against the data it pages through.
-  const [metaResult, result] = await client.batch(
+  // The rows, the score visibility and the epoch come from one snapshot, so a
+  // cursor is checked against the data it pages through.
+  const { ctx, meta, results } = await readSnapshot(
+    client,
     [
-      META_STATEMENT,
       {
         sql: `SELECT ${select} FROM records WHERE ${where.sql} ORDER BY ${orderBy} LIMIT ?`,
         args: [...where.args, limit + 1],
       },
     ],
-    'read',
+    { timezones: def.timezones ?? false },
   );
-  const epoch = storeMetaOf(rowsOf(metaResult)).epoch;
-  if (cursor) assertCursorEpoch(cursor.epoch, epoch);
+  const state: CursorState = { epoch: meta.epoch, scoreHidden: ctx.scoreHidden };
+  if (cursor) assertCursorState(cursor, state);
 
-  const rows = rowsOf(result);
+  const rows = results[0] ?? [];
   const page = rows.slice(0, limit);
   const data: Record<string, unknown>[] = [];
   for (const row of page) {
@@ -201,7 +212,7 @@ export async function listResource(
   const last = page.at(-1);
   const nextCursor =
     rows.length > limit && last
-      ? encodeListCursor(def.name, epoch, order, [
+      ? encodeListCursor(def.name, state, order, [
           ...def.sort.map((_, i) => last[`s${i}`] as CursorValue),
           last.id as CursorValue,
         ])
@@ -216,36 +227,39 @@ export async function getResource(
   segment: string,
 ): Promise<Record<string, unknown>> {
   if (!def.byId) throw notFound();
-  const ctx = await loadReadContext(client, { timezones: def.timezones ?? false });
-  const row = await readRecordById(client, def.collection, segment, def.byId.attachment);
-  if (!row) throw notFound(`no ${def.name} record with id ${segment}`);
-  const presented = def.present(row, ctx);
+  const { ctx, results } = await readSnapshot(
+    client,
+    [
+      recordByIdStatement(
+        def.collection,
+        segment,
+        def.byId.attachment,
+        def.hideScores ? hiddenScoreFilter(jx('metricKey')) : null,
+      ),
+    ],
+    { timezones: def.timezones ?? false },
+  );
+  const row = results[0]?.[0];
+  const presented = row ? def.present(recordOf(row), ctx) : null;
   if (!presented) throw notFound(`no ${def.name} record with id ${segment}`);
   return presented;
 }
 
-/** A record by path segment id, with or without its attachment. */
-export async function readRecordById(
-  client: SqlClient,
+/** The statement reading a record by path segment id, with or without its attachment. */
+export function recordByIdStatement(
   collection: string,
   segment: string,
   withAttachment: boolean,
   extraCondition?: string | null,
-): Promise<RecordRow | null> {
+): SqlStatement {
   const ids = idCandidates(segment);
   const columns = withAttachment ? `${RECORD_COLUMNS}, attachment` : RECORD_COLUMNS;
-  const [result] = await client.batch(
-    [
-      {
-        sql:
-          `SELECT ${columns} FROM records WHERE collection = ? AND id IN (${marks(ids.length)})` +
-          (extraCondition ? ` AND ${extraCondition}` : '') +
-          " ORDER BY typeof(id) = 'integer' DESC LIMIT 1",
-        args: [collection, ...ids.map(bindId)],
-      },
-    ],
-    'read',
-  );
-  const row = rowsOf(result)[0];
-  return row ? recordOf(row) : null;
+  return {
+    sql:
+      `SELECT ${columns} FROM records WHERE collection = ${collectionLiteral(collection)} ` +
+      `AND id IN (${marks(ids.length)})` +
+      (extraCondition ? ` AND ${extraCondition}` : '') +
+      " ORDER BY typeof(id) = 'integer' DESC LIMIT 1",
+    args: ids.map(bindId),
+  };
 }

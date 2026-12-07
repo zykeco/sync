@@ -1,6 +1,5 @@
 import {
   EMPTY_USER_PREFERENCES,
-  hidesReadyScore,
   readUserPreferences,
   type UserPreferences,
 } from '@zykeco/sync-protocol';
@@ -20,26 +19,42 @@ export function preferencesOf(profileRow: SqlRow | undefined): UserPreferences {
 }
 
 /**
- * The SQL condition that keeps the Ready Score family (`ready_score`,
- * `ready_score_7d`, … see `isReadyScoreMetricKey`) out of a read when the user
- * hides that score, so pages and cursors stay honest. `null` when nothing is
- * hidden. Case-sensitive on purpose (GLOB, not LIKE): only the app's exact keys
- * are the score.
+ * Whether the user hides the Ready Score, evaluated inside the query that reads
+ * the rows it filters, so the decision and the rows always come from one
+ * snapshot. Reads the same record as {@link PROFILE_STATEMENT} and matches
+ * `hidesReadyScore(readUserPreferences(payload))`: only the exact value `hide`.
  */
-export function hiddenScoreFilter(prefs: UserPreferences, metricKeyExpr: string): string | null {
-  if (!hidesReadyScore(prefs)) return null;
-  return `NOT coalesce(${metricKeyExpr} = 'ready_score' OR ${metricKeyExpr} GLOB 'ready_score_*', 0)`;
+export const HIDES_READY_SCORE_SQL =
+  "coalesce((SELECT json_extract(p.payload, '$.scoreDisplayMode') = 'hide' FROM records AS p " +
+  "WHERE p.collection = 'user_profile' ORDER BY p.id LIMIT 1), 0)";
+
+/**
+ * The SQL condition that keeps the Ready Score family (`ready_score`,
+ * `ready_score_7d`, … see `isReadyScoreMetricKey`) out of a read while the
+ * user hides that score, so pages and cursors stay honest. Case-sensitive on
+ * purpose (GLOB, not LIKE): only the app's exact keys are the score.
+ */
+export function hiddenScoreFilter(metricKeyExpr: string): string {
+  return (
+    `NOT (${HIDES_READY_SCORE_SQL} AND coalesce(${metricKeyExpr} = 'ready_score' ` +
+    `OR ${metricKeyExpr} GLOB 'ready_score_*', 0))`
+  );
 }
 
 /**
  * The same rule over record ids, for deletions in the change feed: a deleted
  * metric record carries no payload, but its id (`ready_score_7d:2026-12-01`)
- * names the key. Integer ids (old app rows) cannot be told apart and pass.
+ * names the key.
+ *
+ * Integer ids (rows of the deprecated old app) name nothing and are emitted:
+ * such an id is an opaque row number, and a consumer never saw the record it
+ * deleted while the score was hidden (cursors expire when the visibility
+ * changes), so the deletion tells it nothing about the score. Withholding
+ * them would instead leave deleted non-score rows behind in every consumer.
  */
-export function hiddenScoreIdFilter(prefs: UserPreferences, idExpr = 'id'): string | null {
-  if (!hidesReadyScore(prefs)) return null;
+export function hiddenScoreIdFilter(idExpr = 'id'): string {
   return (
-    `NOT (collection IN ('daily_metrics', 'weekly_metrics') AND typeof(${idExpr}) = 'text' ` +
-    `AND (${idExpr} GLOB 'ready_score:*' OR ${idExpr} GLOB 'ready_score_*'))`
+    `NOT (${HIDES_READY_SCORE_SQL} AND collection IN ('daily_metrics', 'weekly_metrics') ` +
+    `AND typeof(${idExpr}) = 'text' AND (${idExpr} GLOB 'ready_score:*' OR ${idExpr} GLOB 'ready_score_*'))`
   );
 }

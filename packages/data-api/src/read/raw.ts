@@ -1,20 +1,29 @@
 import { isCollection, type Collection } from '@zykeco/sync-protocol';
 
 import { badRequest, notFound } from '../errors.js';
-import { and, frag, isJsonKey, jx, rowsOf, type Frag, type SqlClient } from '../sql.js';
 import {
-  assertCursorEpoch,
+  assertCursorState,
   decodeListCursor,
   encodeListCursor,
+  type CursorState,
   type CursorValue,
   type SortOrder,
 } from '../cursor.js';
-import { loadReadContext, META_STATEMENT, storeMetaOf } from './context.js';
-import { DEFAULT_LIMIT, MAX_LIMIT, readRecordById } from './list.js';
+import {
+  and,
+  bindId,
+  collectionLiteral,
+  frag,
+  isJsonKey,
+  jx,
+  type Frag,
+  type SqlClient,
+} from '../sql.js';
+import { readSnapshot } from './context.js';
+import { DEFAULT_LIMIT, MAX_LIMIT, recordByIdStatement } from './list.js';
 import { METRIC_KEY_COLLECTIONS } from './metric-keys.js';
 import { hiddenScoreFilter } from './preferences.js';
 import { rawRecord, RECORD_COLUMNS, recordOf } from './records.js';
-import { bindId } from '../sql.js';
 
 export const MAX_RAW_FILTERS = 8;
 const OPS = { eq: '=', gt: '>', gte: '>=', lt: '<', lte: '<=' } as const;
@@ -63,6 +72,18 @@ export interface RawListParams {
   cursor?: string | undefined;
 }
 
+/**
+ * A filter condition that compares like with like: a number only against a
+ * JSON number, a text only against a JSON string. Without the type guard,
+ * SQLite's cross-type ordering (numbers sort before text) would let
+ * `value:gt:5` match every record whose `value` is a string.
+ */
+function filterCondition(f: RawFilter): Frag {
+  const expr = jx(f.key);
+  const types = typeof f.value === 'number' ? "('integer', 'real')" : "('text')";
+  return frag(`json_type(payload, '$.${f.key}') IN ${types} AND ${expr} ${OPS[f.op]} ?`, f.value);
+}
+
 /** Raw records of one collection, as the app stored them, paginated by id. */
 export async function listRawRecords(
   client: SqlClient,
@@ -83,38 +104,30 @@ export async function listRawRecords(
   const cursor =
     params.cursor === undefined ? null : decodeListCursor(params.cursor, resource, order, 1);
 
-  const ctx = await loadReadContext(client);
-  const hidden = METRIC_KEY_COLLECTIONS.has(collection)
-    ? hiddenScoreFilter(ctx.prefs, jx('metricKey'))
-    : null;
   const where = and(
-    frag('collection = ?', collection),
-    ...filters.map((f): Frag => frag(`${jx(f.key)} ${OPS[f.op]} ?`, f.value)),
-    hidden ? frag(hidden) : undefined,
+    frag(`collection = ${collectionLiteral(collection)}`),
+    ...filters.map(filterCondition),
+    METRIC_KEY_COLLECTIONS.has(collection) ? frag(hiddenScoreFilter(jx('metricKey'))) : undefined,
     cursor ? frag(`id ${order === 'asc' ? '>' : '<'} ?`, bindId(cursor.keys[0]!)) : undefined,
   );
-  const [meta, result] = await client.batch(
-    [
-      META_STATEMENT,
-      {
-        sql:
-          `SELECT ${RECORD_COLUMNS} FROM records WHERE ${where.sql} ` +
-          `ORDER BY id ${order === 'asc' ? 'ASC' : 'DESC'} LIMIT ?`,
-        args: [...where.args, limit + 1],
-      },
-    ],
-    'read',
-  );
-  const epoch = storeMetaOf(rowsOf(meta)).epoch;
-  if (cursor) assertCursorEpoch(cursor.epoch, epoch);
-  const rows = rowsOf(result).map(recordOf);
+  const { ctx, meta, results } = await readSnapshot(client, [
+    {
+      sql:
+        `SELECT ${RECORD_COLUMNS} FROM records WHERE ${where.sql} ` +
+        `ORDER BY id ${order === 'asc' ? 'ASC' : 'DESC'} LIMIT ?`,
+      args: [...where.args, limit + 1],
+    },
+  ]);
+  const state: CursorState = { epoch: meta.epoch, scoreHidden: ctx.scoreHidden };
+  if (cursor) assertCursorState(cursor, state);
+  const rows = (results[0] ?? []).map(recordOf);
   const page = rows.slice(0, limit);
   const last = page.at(-1);
   return {
     data: page.map((r) => rawRecord(r)),
     nextCursor:
       rows.length > limit && last
-        ? encodeListCursor(resource, epoch, order, [last.id as CursorValue])
+        ? encodeListCursor(resource, state, order, [last.id as CursorValue])
         : null,
   };
 }
@@ -126,11 +139,11 @@ export async function getRawRecord(
   segment: string,
 ): Promise<Record<string, unknown>> {
   const collection = collectionOf(name);
-  const ctx = await loadReadContext(client);
-  const hidden = METRIC_KEY_COLLECTIONS.has(collection)
-    ? hiddenScoreFilter(ctx.prefs, jx('metricKey'))
-    : null;
-  const row = await readRecordById(client, collection, segment, true, hidden);
+  const hidden = METRIC_KEY_COLLECTIONS.has(collection) ? hiddenScoreFilter(jx('metricKey')) : null;
+  const { results } = await readSnapshot(client, [
+    recordByIdStatement(collection, segment, true, hidden),
+  ]);
+  const row = results[0]?.[0];
   if (!row) throw notFound(`no ${collection} record with id ${segment}`);
-  return rawRecord(row, true);
+  return rawRecord(recordOf(row), true);
 }

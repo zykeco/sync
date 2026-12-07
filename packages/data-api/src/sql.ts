@@ -64,6 +64,17 @@ export function jx(key: string, column = 'payload'): string {
   return `json_extract(${column}, '$.${key}')`;
 }
 
+/**
+ * A collection name as a SQL string literal. Queries name their collection as
+ * a literal, not a bound argument: SQLite uses a partial index
+ * (`WHERE collection = 'daily_metrics'`) only when it can prove the query's
+ * WHERE implies the index's, which a `?` never does.
+ */
+export function collectionLiteral(collection: string): string {
+  if (!/^[a-z0-9_]+$/.test(collection)) throw new Error(`invalid collection: ${collection}`);
+  return `'${collection}'`;
+}
+
 export function isJsonKey(key: string): boolean {
   return JSON_KEY.test(key);
 }

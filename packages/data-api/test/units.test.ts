@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  ApiError,
+  assertCursorState,
   buildOpenApiDocument,
   canonicalMetricKey,
   createTimezoneResolver,
@@ -20,17 +22,21 @@ import { parseInstant, parseIsoDate } from '../src/read/ranges.js';
 import { idCandidates } from '../src/read/records.js';
 import { createConformanceHarness } from './harness.js';
 
+const SHOWN = { epoch: 7, scoreHidden: false };
+const HIDDEN = { epoch: 7, scoreHidden: true };
+
 describe('cursors', () => {
-  it('round-trip list keys with their JSON types', () => {
-    const raw = encodeListCursor('daily-metrics', 7, 'desc', ['2026-12-01', 'rhr', 5]);
+  it('round-trip list keys with their JSON types and the state they were issued in', () => {
+    const raw = encodeListCursor('daily-metrics', HIDDEN, 'desc', ['2026-12-01', 'rhr', 5]);
     assert.deepEqual(decodeListCursor(raw, 'daily-metrics', 'desc', 3), {
       epoch: 7,
+      scoreHidden: true,
       keys: ['2026-12-01', 'rhr', 5],
     });
   });
 
   it('refuse another resource, order, key count or garbage', () => {
-    const raw = encodeListCursor('daily-metrics', 7, 'desc', ['a', 1]);
+    const raw = encodeListCursor('daily-metrics', SHOWN, 'desc', ['a', 1]);
     assert.throws(() => decodeListCursor(raw, 'weekly-metrics', 'desc', 2), /invalid cursor/);
     assert.throws(() => decodeListCursor(raw, 'daily-metrics', 'asc', 2), /other sort order/);
     assert.throws(() => decodeListCursor(raw, 'daily-metrics', 'desc', 3), /invalid cursor/);
@@ -38,8 +44,40 @@ describe('cursors', () => {
     assert.throws(() => decodeFeedCursor(raw), /invalid cursor/);
   });
 
-  it('round-trip the feed position', () => {
-    assert.deepEqual(decodeFeedCursor(encodeFeedCursor(3, 42)), { epoch: 3, seq: 42 });
+  it('answer 400, not a store error, for an id the store cannot hold', () => {
+    const forged = (k: unknown[], extra: Record<string, unknown> = {}) =>
+      Buffer.from(
+        JSON.stringify({ t: 'list', r: 'records/x', e: 7, h: 0, o: 'asc', k, ...extra }),
+      ).toString('base64url');
+    for (const id of [1.5, -1, 2 ** 53, '', 'x'.repeat(129), null, true]) {
+      assert.throws(
+        () => decodeListCursor(forged([id]), 'records/x', 'asc', 1),
+        (e: unknown) => e instanceof ApiError && e.status === 400,
+        String(id),
+      );
+    }
+    assert.throws(() => decodeListCursor(forged([1], { h: 2 }), 'records/x', 'asc', 1), /invalid/);
+    assert.deepEqual(decodeListCursor(forged(['x'.repeat(128)]), 'records/x', 'asc', 1).keys, [
+      'x'.repeat(128),
+    ]);
+  });
+
+  it('expire on another epoch or another score visibility', () => {
+    assert.doesNotThrow(() => assertCursorState(SHOWN, { ...SHOWN }));
+    for (const current of [HIDDEN, { epoch: 8, scoreHidden: false }]) {
+      assert.throws(
+        () => assertCursorState(SHOWN, current),
+        (e: unknown) => e instanceof ApiError && e.status === 410 && e.code === 'cursor_expired',
+      );
+    }
+  });
+
+  it('round-trip the feed position with its state', () => {
+    assert.deepEqual(decodeFeedCursor(encodeFeedCursor(HIDDEN, 42)), {
+      epoch: 7,
+      scoreHidden: true,
+      seq: 42,
+    });
   });
 });
 
@@ -51,6 +89,38 @@ describe('ranges', () => {
     assert.equal(parseInstant('from', '2026-12-01T01:00:00+01:00'), Date.UTC(2026, 11, 1));
     assert.throws(() => parseInstant('from', '2026-12-01T00:00:00'), /zone/);
     assert.throws(() => parseInstant('from', '2026-12-01'), /zone/);
+  });
+
+  it('refuse days the calendar does not have instead of rolling them over', () => {
+    for (const day of ['2024-02-29', '2000-02-29', '0000-02-29', '2026-12-31', '2026-04-30']) {
+      assert.equal(parseIsoDate('from', day), day);
+    }
+    for (const day of [
+      '2026-02-30',
+      '2025-02-29',
+      '1900-02-29',
+      '2026-04-31',
+      '2026-13-01',
+      '2026-00-10',
+      '2026-01-00',
+    ]) {
+      assert.throws(() => parseIsoDate('from', day), /ISO date/, day);
+    }
+    assert.equal(
+      parseInstant('from', '2024-02-29T23:59:59.999Z'),
+      Date.UTC(2024, 1, 29, 23, 59, 59, 999),
+    );
+    assert.equal(parseInstant('from', '2026-12-01T10:00+14:00'), Date.UTC(2026, 11, 0, 20));
+    for (const instant of [
+      '2026-02-30T00:00:00Z',
+      '2026-12-01T24:00:00Z',
+      '2026-12-01T10:60:00Z',
+      '2026-12-01T10:00:60Z',
+      '2026-12-01T10:00:00+24:00',
+      '2026-12-01T10:00:00+01:60',
+    ]) {
+      assert.throws(() => parseInstant('from', instant), /zone/, instant);
+    }
   });
 });
 

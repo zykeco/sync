@@ -1,18 +1,23 @@
 import { isCollection, type Collection } from '@zykeco/sync-protocol';
 
-import { cursorExpired, decodeFeedCursor, encodeFeedCursor } from '../cursor.js';
+import {
+  assertCursorState,
+  cursorExpired,
+  decodeFeedCursor,
+  encodeFeedCursor,
+  type CursorState,
+} from '../cursor.js';
 import { badRequest } from '../errors.js';
 import {
   idOf,
   jx,
   marks,
   numberOf,
-  rowsOf,
   type SqlClient,
   type SqlStatement,
   type SqlValue,
 } from '../sql.js';
-import { loadReadContext, META_STATEMENT, storeMetaOf } from './context.js';
+import { readSnapshot } from './context.js';
 import { DEFAULT_LIMIT, MAX_LIMIT } from './list.js';
 import { hiddenScoreFilter, hiddenScoreIdFilter } from './preferences.js';
 import { rawRecord, recordOf } from './records.js';
@@ -61,25 +66,20 @@ export function changesQuery(options: {
   after: number;
   collections: readonly Collection[] | null;
   withRecords: boolean;
-  hiddenRecords: string | null;
-  hiddenIds: string | null;
   limit: number;
 }): SqlStatement {
-  const { after, collections, withRecords, hiddenRecords, hiddenIds, limit } = options;
+  const { after, collections, withRecords, limit } = options;
   // Unary `+` keeps the collection term out of index selection: with it, SQLite
   // may pick a `(collection, …)` index and sort everything after the cursor.
   const inCollections = collections ? ` AND +collection IN (${marks(collections.length)})` : '';
   const collectionArgs: SqlValue[] = collections ? [...collections] : [];
-  const recordFilter =
-    hiddenRecords === null
-      ? ''
-      : ` AND (collection NOT IN ('daily_metrics', 'weekly_metrics') OR ${hiddenRecords})`;
+  const recordFilter = ` AND (collection NOT IN ('daily_metrics', 'weekly_metrics') OR ${hiddenScoreFilter(jx('metricKey'))})`;
   const recordColumns = withRecords
     ? "collection, id, change_seq, updated_at, 'upsert' AS op, payload_version, payload"
     : "collection, id, change_seq, updated_at, 'upsert' AS op, NULL AS payload_version, NULL AS payload";
   // Each arm walks its own index in order and stops after a page, so the outer
   // sort sees at most 2 × limit rows whatever the planner does with the union.
-  const tombstoneFilter = hiddenIds ? ` AND ${hiddenIds}` : '';
+  const tombstoneFilter = ` AND ${hiddenScoreIdFilter()}`;
   return {
     sql:
       'SELECT * FROM (' +
@@ -104,7 +104,9 @@ export function changesQuery(options: {
  * Without a cursor the feed starts at the beginning (every current record and
  * every kept deletion). A cursor of an earlier epoch (a wipe since), or one
  * below the prune watermark (deletions it would have needed are gone), answers
- * `410 cursor_expired`: read everything again. When the page is not full the
+ * `410 cursor_expired`: read everything again. So does a cursor issued while
+ * the Ready Score was shown when it is hidden now, or the other way round: the
+ * feed cannot replay what it skipped nor withdraw what it delivered. When the page is not full the
  * next cursor is the store's head, so entries this caller may not see (hidden
  * scores) never hold a reader back.
  */
@@ -118,23 +120,15 @@ export async function readChanges(client: SqlClient, params: ChangesParams): Pro
   const cursor = params.cursor === undefined ? null : decodeFeedCursor(params.cursor);
   const after = cursor?.seq ?? 0;
 
-  const ctx = await loadReadContext(client);
-  const query = changesQuery({
-    after,
-    collections,
-    withRecords,
-    hiddenRecords: hiddenScoreFilter(ctx.prefs, jx('metricKey')),
-    hiddenIds: hiddenScoreIdFilter(ctx.prefs),
-    limit: limit + 1,
-  });
-
-  const [meta, result] = await client.batch([META_STATEMENT, query], 'read');
-  const state = storeMetaOf(rowsOf(meta));
-  if (cursor && (cursor.epoch !== state.epoch || cursor.seq < state.prunedThrough)) {
-    throw cursorExpired();
+  const query = changesQuery({ after, collections, withRecords, limit: limit + 1 });
+  const { ctx, meta, results } = await readSnapshot(client, [query]);
+  const state: CursorState = { epoch: meta.epoch, scoreHidden: ctx.scoreHidden };
+  if (cursor) {
+    assertCursorState(cursor, state);
+    if (cursor.seq < meta.prunedThrough) throw cursorExpired();
   }
 
-  const rows = rowsOf(result);
+  const rows = results[0] ?? [];
   const page = rows.slice(0, limit);
   const hasMore = rows.length > limit;
   const data = page.map((row): Change => {
@@ -150,6 +144,6 @@ export async function readChanges(client: SqlClient, params: ChangesParams): Pro
     return change;
   });
   const last = data.at(-1);
-  const nextSeq = hasMore && last ? last.changeSeq : Math.max(after, state.head);
-  return { data, nextCursor: encodeFeedCursor(state.epoch, nextSeq), hasMore };
+  const nextSeq = hasMore && last ? last.changeSeq : Math.max(after, meta.head);
+  return { data, nextCursor: encodeFeedCursor(state, nextSeq), hasMore };
 }

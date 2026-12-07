@@ -581,6 +581,37 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
         assert.equal(one.attachment, null);
       }),
     );
+
+    it(
+      'compares numbers only with numbers, text only with text, and keeps commas in a value',
+      withSession(async (s) => {
+        await s.h.push('instant_metrics', [
+          rec('n', { metricKey: 'weight', value: 72, note: 'a,b', recordedAtUtc: T0 }),
+          rec('t', { metricKey: 'weight', value: '80', note: 'a', recordedAtUtc: T0 }),
+          rec('x', { metricKey: 'weight', value: null, recordedAtUtc: T0 }),
+        ]);
+        // Text sorts after every number in SQLite: without the type guard the
+        // text "80" would pass `value:gt:71`.
+        assert.deepEqual(ids(await s.json('/v1/data/records/instant_metrics?filter=value:gt:71')), [
+          'n',
+        ]);
+        assert.deepEqual(
+          ids(await s.json('/v1/data/records/instant_metrics?filter=value:gt:"0"')),
+          ['t'],
+        );
+        assert.deepEqual(ids(await s.json('/v1/data/records/instant_metrics?filter=note:eq:a,b')), [
+          'n',
+        ]);
+        assert.deepEqual(
+          ids(
+            await s.json(
+              `/v1/data/records/instant_metrics?filter=${encodeURIComponent('note:eq:a,b')}`,
+            ),
+          ),
+          ['n'],
+        );
+      }),
+    );
   });
 
   describe('data API conformance: change feed', () => {
@@ -651,6 +682,70 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
         assert.deepEqual(
           deleted.data.map((c) => [c.id, c.op, 'record' in c]),
           [['rhr:2026-12-01', 'delete', false]],
+        );
+      }),
+    );
+
+    it(
+      'expires list and feed cursors when the score is hidden or shown again',
+      withSession(async (s) => {
+        await s.h.push('user_profile', [rec(1, { name: 'Ada', scoreDisplayMode: 'numbers' })]);
+        await s.h.push('daily_metrics', [
+          metric('ready_score', '2026-12-01', 70),
+          metric('rhr', '2026-12-01', 50),
+          metric('rhr', '2026-12-02', 49),
+        ]);
+        const cursors = async () => ({
+          list: (await s.json('/v1/data/daily-metrics?limit=1')).nextCursor as string,
+          raw: (await s.json('/v1/data/records/daily_metrics?limit=1')).nextCursor as string,
+          feed: (await feed(s, null, 'limit=1')).nextCursor,
+        });
+        const expectExpired = async (c: Awaited<ReturnType<typeof cursors>>) => {
+          for (const path of [
+            `/v1/data/daily-metrics?limit=1&cursor=${encodeURIComponent(c.list)}`,
+            `/v1/data/records/daily_metrics?limit=1&cursor=${encodeURIComponent(c.raw)}`,
+            `/v1/data/changes?limit=1&cursor=${encodeURIComponent(c.feed)}`,
+          ]) {
+            await expectError(await s.get(path), 410, 'cursor_expired');
+          }
+        };
+
+        // Shown, then hidden: a feed reader past the score keeps no stale copy
+        // it could never be told to drop, a list reader never sees a page
+        // shaped by the other visibility.
+        const shown = await cursors();
+        await s.h.push('user_profile', [rec(1, { name: 'Ada', scoreDisplayMode: 'hide' }, T0 + 1)]);
+        await expectExpired(shown);
+
+        // Hidden, then shown: the feed would otherwise never deliver the score
+        // records it skipped.
+        const hidden = await cursors();
+        await s.h.push('user_profile', [
+          rec(1, { name: 'Ada', scoreDisplayMode: 'numbers' }, T0 + 2),
+        ]);
+        await expectExpired(hidden);
+        const fresh = await feed(s, null);
+        assert.ok(fresh.data.some((c) => c.id === 'ready_score:2026-12-01'));
+      }),
+    );
+
+    it(
+      'emits integer-id deletions while the score is hidden, but not deleted score keys',
+      withSession(async (s) => {
+        await s.h.push('user_profile', [HIDE_PROFILE]);
+        await s.h.push('daily_metrics', [
+          rec(5, { isoDate: '2026-12-01', metricKey: 'rhr', value: 50 }),
+          metric('ready_score', '2026-12-01', 70),
+        ]);
+        const start = await feed(s, null);
+        await s.h.remove('daily_metrics', [5, 'ready_score:2026-12-01']);
+        // An integer id is an opaque row number (old app rows): its deletion
+        // says nothing about the score, and withholding it would leave a
+        // deleted row behind in every consumer.
+        const next = await feed(s, start.nextCursor);
+        assert.deepEqual(
+          next.data.map((c) => [c.id, c.op]),
+          [[5, 'delete']],
         );
       }),
     );

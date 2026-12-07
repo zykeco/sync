@@ -1,10 +1,9 @@
-import { COLLECTIONS, hidesReadyScore } from '@zykeco/sync-protocol';
+import { COLLECTIONS } from '@zykeco/sync-protocol';
 
-import { numberOf, rowsOf, type SqlClient } from '../sql.js';
-import { loadReadContext } from './context.js';
-import { LIST_RESOURCES } from './resources.js';
+import { jx, numberOf, type SqlClient } from '../sql.js';
+import { readSnapshot } from './context.js';
 import { hiddenScoreFilter } from './preferences.js';
-import { jx } from '../sql.js';
+import { LIST_RESOURCES } from './resources.js';
 
 export interface CollectionInfo {
   name: string;
@@ -20,22 +19,13 @@ const TYPED_PATHS = new Map<string, string>([
 
 /** Every collection with its record count (hidden scores not counted). */
 export async function listCollections(client: SqlClient): Promise<CollectionInfo[]> {
-  const ctx = await loadReadContext(client);
-  const hidden = hiddenScoreFilter(ctx.prefs, jx('metricKey'));
   const counted =
-    hidesReadyScore(ctx.prefs) && hidden
-      ? `CASE WHEN collection IN ('daily_metrics', 'weekly_metrics') THEN (${hidden}) ELSE 1 END`
-      : '1';
-  const [result] = await client.batch(
-    [
-      {
-        sql: `SELECT collection, sum(${counted}) AS n FROM records GROUP BY collection`,
-        args: [],
-      },
-    ],
-    'read',
-  );
-  const counts = new Map(rowsOf(result).map((r) => [String(r.collection), numberOf(r.n)]));
+    "CASE WHEN collection IN ('daily_metrics', 'weekly_metrics') " +
+    `THEN (${hiddenScoreFilter(jx('metricKey'))}) ELSE 1 END`;
+  const { results } = await readSnapshot(client, [
+    { sql: `SELECT collection, sum(${counted}) AS n FROM records GROUP BY collection`, args: [] },
+  ]);
+  const counts = new Map((results[0] ?? []).map((r) => [String(r.collection), numberOf(r.n)]));
   return COLLECTIONS.map((name) => ({
     name,
     count: counts.get(name) ?? 0,
