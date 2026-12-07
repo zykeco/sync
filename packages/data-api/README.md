@@ -71,6 +71,38 @@ newest first (`order=asc` reverses), `limit` 1 to 1000 (default 100), and contin
 
 Errors are `{ code, message, details? }` with the HTTP status.
 
+## Webhooks
+
+The webhook core: Standard Webhooks signing, the events and a delivery engine over a `WebhookStore`
+the server implements (`createMemoryWebhookStore()` is the reference implementation of its contract).
+
+```ts
+import { createWebhookEngine, initialCursor } from '@zykeco/data-api';
+
+const engine = createWebhookEngine({
+  store, // the owner's WebhookStore: endpoints, cursors, deliveries
+  openRecords: () => db.$client, // the owner's records store
+  validateTarget, // optional: refuse a target before every attempt (SSRF guard)
+});
+setInterval(() => void engine.tick(), 2000); // dispatch, then send what is due; single-flight
+```
+
+- **The change feed is the outbox.** `dispatch` reads each enabled endpoint's changes since its
+  cursor and, in one `commitDispatch` (a compare-and-swap on the endpoint's revision and cursor),
+  inserts the deliveries and moves the cursor. A new endpoint starts at the store's head
+  (`initialCursor`).
+- **Events**: `records.changed` (one per collection and dispatch, at most 500 ids, the range as
+  `/v1/data/changes` cursors; records only for `includeRecords`, at most 100), `data.wiped`
+  (`buildDataWipedDelivery`, queued by the server's wipe purge), `data.resync_required` (the score
+  visibility changed, deletions were pruned while the endpoint was behind, or the store was reset
+  without a purge) and `webhook.test`.
+- **Attempts**: at once, then after 5 s, 5 min, 30 min, 2 h, 5 h, 10 h and 10 h; 2xx is success,
+  redirects are not followed, 10 s timeout, 4 KiB of the response kept. A delivery is sent only under
+  the endpoint revision and store epoch it was built for. An endpoint failing for 5 days is disabled.
+- **Signing**: `webhook-id`, `webhook-timestamp`, `webhook-signature` (`v1,…`, two while a rotated
+  secret is valid). Receivers verify with any Standard Webhooks library or `verifyWebhook()`. A secret
+  without `whsec_` is keyed by its UTF-8 bytes (the libraries' raw format).
+
 ## Conformance
 
 ```ts

@@ -20,3 +20,24 @@ export { canonicalMetricKey, metricKeyAliases } from './read/metric-keys.js';
 export { inferValueType, METRIC_VALUE_TYPES, type MetricValueType } from './read/metric-types.js';
 export { formatTzIso, formatHmsFromSeconds } from './read/transforms.js';
 export { createTimezoneResolver, type TimezoneResolver } from './read/timezones.js';
+
+export * from './webhooks/model.js';
+export * from './webhooks/signing.js';
+export * from './webhooks/events.js';
+export {
+  AUTO_DISABLE_AFTER_MS,
+  createWebhookEngine,
+  DEFAULT_DELIVERY_TIMEOUT_MS,
+  DEFAULT_ROWS_PER_DISPATCH,
+  DELIVERY_SCHEDULE_MS,
+  initialCursor,
+  RESPONSE_EXCERPT_BYTES,
+  retentionCutoffs,
+} from './webhooks/engine.js';
+export type {
+  AttemptResult,
+  DispatchResult,
+  WebhookEngine,
+  WebhookEngineDeps,
+} from './webhooks/engine.js';
+export { createMemoryWebhookStore } from './webhooks/memory-store.js';
