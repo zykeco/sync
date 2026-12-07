@@ -1391,12 +1391,14 @@ describe('webhook routes', () => {
           now: t.now,
         }),
       );
-      const tested = (await (
-        await app.request('/v1/webhooks/ep1/test', { method: 'POST' })
-      ).json()) as {
-        data: { id: string; status: string };
-      };
-      assert.equal(tested.data.status, 'failed');
+      const test = await app.request('/v1/webhooks/ep1/test', { method: 'POST' });
+      const tested = (await test.json()) as { data: { id: string; status: string } };
+      assert.equal(test.status, 202);
+      assert.equal(tested.data.status, 'pending');
+      assert.equal(t.sent.length, 0, 'queued, not sent within the request');
+      await t.engine.tick();
+      assert.equal(t.sent.length, 1);
+      assert.equal((await t.memory.store.getDelivery(tested.data.id))!.status, 'failed');
       t.setResponder(() => new Response('ok'));
       const retry = await app.request(`/v1/webhooks/ep1/deliveries/${tested.data.id}/retry`, {
         method: 'POST',

@@ -193,13 +193,13 @@ export function webhookRouteTable(): WebhookRoute[] {
     {
       method: 'post',
       path: '/v1/webhooks/:id/test',
-      summary: 'Send a test event',
+      summary: 'Queue a test event',
       description:
-        'Sends `webhook.test` now (also to a disabled endpoint) and answers the delivery after its one attempt.',
+        'Queues `webhook.test` (also for a disabled endpoint) and answers the pending delivery. The delivery worker sends it like every other delivery, never inside this request; read its outcome from the delivery log.',
       scope: 'webhooks:write',
       pathParams: [ID],
       query: [],
-      status: 200,
+      status: 202,
       response: S.Single(S.WebhookDelivery),
       errors: COMMON_ERRORS,
     },
@@ -531,12 +531,13 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
         if (!(await owner.store.queueDelivery(d))) throw notFound('no such webhook endpoint');
         return d;
       });
-      const result = await owner.engine.attempt(delivery.id);
-      const after = result.delivery ?? (await owner.store.getDelivery(delivery.id));
-      if (!after) throw notFound('no such webhook endpoint');
+      // Queued only: the server's delivery worker sends it, so a request never waits for (or
+      // multiplies) outgoing traffic.
+      const queued = await owner.store.getDelivery(delivery.id);
+      if (!queued) throw notFound('no such webhook endpoint');
       // A test names no score: nothing to hide.
       const show = { bodies: await showBodies(c, principal), scoreHidden: false };
-      return c.json({ data: deliveryView(after, show) }, 200, NO_STORE);
+      return c.json({ data: deliveryView(queued, show) }, 202, NO_STORE);
     },
 
     'get /v1/webhooks/:id/deliveries': async ({ c, principal, owner, query }) => {

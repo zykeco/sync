@@ -75,6 +75,10 @@ Errors are `{ code, message, details? }` with the HTTP status.
 
 The webhook core: Standard Webhooks signing, the events and a delivery engine over a `WebhookStore`
 the server implements (`createMemoryWebhookStore()` is the reference implementation of its contract).
+Webhooks are a Zyke Cloud feature: the self-hosted `@zykeco/sync-server` does not mount them.
+
+Every delivery is queued and sent by the server's delivery worker (`tick`, `deliverDue`), never inside
+an API request: the server decides how much outgoing traffic it sends and when.
 
 ```ts
 import { createSendGate, createWebhookEngine, initialCursor } from '@zykeco/data-api';
@@ -147,7 +151,7 @@ app.route(
 | `POST /v1/webhooks`                                    | `webhooks:write` | answers the secret once                                                     |
 | `PATCH`, `DELETE /v1/webhooks/{id}`                    | `webhooks:write` |                                                                             |
 | `POST /v1/webhooks/{id}/rotate-secret`                 | `webhooks:write` | both signatures for 24 hours                                                |
-| `POST /v1/webhooks/{id}/test`                          | `webhooks:write` | one attempt, also to a disabled endpoint (its retry too)                    |
+| `POST /v1/webhooks/{id}/test`                          | `webhooks:write` | `202`, queued for one attempt, also to a disabled endpoint (its retry too)  |
 | `GET /v1/webhooks/{id}/deliveries`                     | `webhooks:read`  | bodies and excerpts only with `data:read`, none naming a hidden Ready Score |
 | `POST /v1/webhooks/{id}/deliveries/{deliveryId}/retry` | `webhooks:write` | `410 delivery_expired` once it can no longer be sent                        |
 
