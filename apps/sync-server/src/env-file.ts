@@ -66,8 +66,10 @@ function singleLineAssignments(lines: readonly string[]): Map<string, number[]> 
  * was, in order. An empty secret is filled in on its own line when that line
  * is the key's effective, single-line assignment; otherwise, and for a
  * missing key, a new assignment is appended (dotenv lets the last one win).
- * The result is checked by parsing it again; a file it cannot fix safely
- * fails instead of being written.
+ * The result is checked by parsing it again: every other value must read
+ * exactly as before (a layout the scan misreads, such as a quote opening on
+ * the line after `KEY=`, falls back to appending), and a file it cannot fix
+ * safely fails instead of being written.
  */
 export function updateEnvFile(
   existing: string | null,
@@ -90,9 +92,17 @@ export function updateEnvFile(
     return { text: original, changed: false, filled, values: current };
   }
 
+  // The edit is accepted only if dotenv reads exactly the old values plus the
+  // filled-in ones: every generated value set, every other value unchanged,
+  // and no key appearing or disappearing.
+  const expected: Record<string, string> = { ...current, ...Object.fromEntries(wanted) };
   const holds = (text: string) => {
     const values = parse(text);
-    return [...wanted].every(([key, value]) => values[key] === value);
+    const keys = Object.keys(values);
+    return (
+      keys.length === Object.keys(expected).length &&
+      keys.every((key) => Object.hasOwn(expected, key) && values[key] === expected[key])
+    );
   };
 
   // In place where the key's last assignment is one plain line, else appended.
@@ -106,7 +116,8 @@ export function updateEnvFile(
   }
   let text = [...inPlace, ...appended].join(eol) + eol;
   if (!holds(text)) {
-    // The file did not read as scanned: keep it as it is and append instead.
+    // The file did not read as scanned (an in-place edit changed another value
+    // or the key set): keep every existing line and append instead.
     text = [...lines, ...[...wanted].map(([k, v]) => `${k}=${v}`)].join(eol) + eol;
   }
   if (!holds(text)) {

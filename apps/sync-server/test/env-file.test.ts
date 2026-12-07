@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { parse } from 'dotenv';
+
 import { updateEnvFile } from '../src/env-file.js';
 
 /** A deterministic secret generator: s1, s2, … */
@@ -134,5 +136,28 @@ describe('updateEnvFile (zyke-sync-startup)', () => {
     // dotenv reads READ_SECRET as the two-line quoted value: it is set, nothing to fill.
     assert.equal(update.changed, false);
     assert.equal(update.text, existing);
+  });
+
+  it('appends when a multiline quote opens on the line after KEY= and an inner line looks owned', () => {
+    // dotenv reads NOTE as "line one\nREAD_SECRET=inner": the quote opens on the next line.
+    // READ_SECRET is set nowhere else, so the inner line is the only one that looks like it.
+    const existing =
+      'PORT=1\nDATABASE_URL=file:a.db\nWRITE_SECRET=w\nNOTE=\n"line one\nREAD_SECRET=inner"\n';
+    const before = parse(existing);
+    assert.equal(before.NOTE, 'line one\nREAD_SECRET=inner');
+    assert.equal(before.READ_SECRET, undefined);
+
+    const update = updateEnvFile(existing, secrets());
+    assert.equal(update.values.NOTE, 'line one\nREAD_SECRET=inner');
+    assert.equal(update.values.READ_SECRET, 's1');
+    assert.equal(update.values.WRITE_SECRET, 'w');
+    assert.ok(update.text.startsWith(existing.replace(/\n$/, '')));
+    assert.deepEqual(Object.keys(update.values).sort(), [
+      'DATABASE_URL',
+      'NOTE',
+      'PORT',
+      'READ_SECRET',
+      'WRITE_SECRET',
+    ]);
   });
 });
