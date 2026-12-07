@@ -1,5 +1,25 @@
 # @zykeco/server-core
 
+## 0.16.0
+
+### Minor Changes
+
+- [#40](https://github.com/zykeco/sync/pull/40) [`4292107`](https://github.com/zykeco/sync/commit/429210731749f55fd15ca3cc3eb2ce446a1b2881) Thanks [@ps73](https://github.com/ps73)! - Share the collection list and add a change feed to the records store.
+  - `@zykeco/sync-protocol` exports `COLLECTIONS`, `Collection` and `isCollection`, now with all 14
+    collections the apps push. The self-hosted server imports them, so it accepts `log_types`,
+    `body_state_events` and `vo2max_calibrations` like the hosted backend.
+  - `@zykeco/server-core` exports the change feed DDL (`CHANGE_FEED_MIGRATION`, the wipe and prune
+    statements): a per-store sequence stamped by triggers on every row a write really changed, plus
+    tombstones for deleted rows and an epoch that a wipe renews. It is the base for the REST change
+    feed and webhooks.
+  - `@zykeco/sync-server` migrates its store to the change feed (migration `0003`, existing rows are
+    numbered in the order they arrived) and wipes without leaving tombstones.
+
+### Patch Changes
+
+- Updated dependencies [[`4292107`](https://github.com/zykeco/sync/commit/429210731749f55fd15ca3cc3eb2ce446a1b2881)]:
+  - @zykeco/sync-protocol@0.16.0
+
 ## 0.15.0
 
 ### Minor Changes
