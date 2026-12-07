@@ -7,6 +7,7 @@ import {
   hidesReadyScore,
   readUserPreferences,
   renderPreferenceInstructions,
+  isReadyScoreMetricKey,
   withoutHiddenScores,
 } from '../src/schemas/user-profile.js';
 
@@ -103,6 +104,17 @@ describe('hidesReadyScore', () => {
   });
 });
 
+describe('isReadyScoreMetricKey', () => {
+  it('matches the score and every key in its family, nothing else', () => {
+    assert.equal(isReadyScoreMetricKey('ready_score'), true);
+    assert.equal(isReadyScoreMetricKey('ready_score_7d'), true);
+    assert.equal(isReadyScoreMetricKey('ready_score_calc_version'), true);
+    assert.equal(isReadyScoreMetricKey('ready_scoreboard'), false);
+    assert.equal(isReadyScoreMetricKey('sleep_score'), false);
+    assert.equal(isReadyScoreMetricKey(undefined), false);
+  });
+});
+
 describe('withoutHiddenScores', () => {
   const rows = [
     { id: 1, metricKey: 'ready_score', value: 67 },
@@ -112,6 +124,25 @@ describe('withoutHiddenScores', () => {
   it('drops ready_score rows under hide', () => {
     const out = withoutHiddenScores({ rows }, readUserPreferences({ scoreDisplayMode: 'hide' }));
     assert.deepEqual(out, { rows: [{ id: 2, metricKey: 'steps', value: 8000 }] });
+  });
+
+  it('drops the score baselines and its calculation marker under hide', () => {
+    const family = [
+      { id: 'ready_score_7d:2026-12-01', metricKey: 'ready_score_7d', value: 64 },
+      { id: 'ready_score_30d:2026-12-01', metricKey: 'ready_score_30d', value: 62 },
+      { id: 'ready_score_90d:2026-12-01', metricKey: 'ready_score_90d', value: 61 },
+      {
+        id: 'ready_score_calc_version:2026-12-01',
+        metricKey: 'ready_score_calc_version',
+        value: 2,
+      },
+      { id: 'ready_scoreboard:2026-12-01', metricKey: 'ready_scoreboard', value: 1 },
+    ];
+    const out = withoutHiddenScores(
+      { rows: family },
+      readUserPreferences({ scoreDisplayMode: 'hide' }),
+    );
+    assert.deepEqual(out, { rows: [family[4]] });
   });
 
   it('preserves sibling keys on the result', () => {

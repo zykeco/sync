@@ -248,7 +248,23 @@ export function hidesReadyScore(prefs: UserPreferences): boolean {
 export const READY_SCORE_METRIC_KEY = 'ready_score';
 
 /**
- * Strip Ready Score rows from a tool result when the user has hidden that score.
+ * Whether a metric key carries the Ready Score or a value derived from it.
+ *
+ * The app syncs the score's baselines next to it (`ready_score_7d`, `_30d`,
+ * `_90d`) and a calculation marker (`ready_score_calc_version`), so an exact
+ * match on {@link READY_SCORE_METRIC_KEY} let a hidden score's baselines
+ * through. Every key in the `ready_score_` family counts.
+ */
+export function isReadyScoreMetricKey(metricKey: unknown): boolean {
+  return (
+    typeof metricKey === 'string' &&
+    (metricKey === READY_SCORE_METRIC_KEY || metricKey.startsWith(`${READY_SCORE_METRIC_KEY}_`))
+  );
+}
+
+/**
+ * Strip Ready Score rows (the score and its baselines, see
+ * {@link isReadyScoreMetricKey}) from a tool result when the user has hidden that score.
  *
  * An instruction alone would be advisory — the model would still be handed the
  * number and asked politely not to use it. In the app `hide` means the score is
@@ -275,7 +291,7 @@ export function withoutHiddenScores(result: unknown, prefs: UserPreferences): un
     (row) =>
       !row ||
       typeof row !== 'object' ||
-      (row as Record<string, unknown>).metricKey !== READY_SCORE_METRIC_KEY,
+      !isReadyScoreMetricKey((row as Record<string, unknown>).metricKey),
   );
   return kept.length === rows.length ? result : { ...result, rows: kept };
 }

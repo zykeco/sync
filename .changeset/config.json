@@ -3,7 +3,13 @@
   "changelog": ["@changesets/changelog-github", { "repo": "zykeco/sync" }],
   "commit": false,
   "fixed": [
-    ["@zykeco/sync-protocol", "@zykeco/server-core", "@zykeco/sync-client", "@zykeco/sync-server"]
+    [
+      "@zykeco/sync-protocol",
+      "@zykeco/server-core",
+      "@zykeco/data-api",
+      "@zykeco/sync-client",
+      "@zykeco/sync-server"
+    ]
   ],
   "linked": [],
   "access": "public",

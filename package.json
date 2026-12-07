@@ -10,7 +10,7 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build --workspace @zykeco/sync-protocol && npm run build --workspace @zykeco/server-core && npm run build --workspace @zykeco/sync-client && npm run build --workspace @zykeco/sync-server --if-present",
+    "build": "npm run build --workspace @zykeco/sync-protocol && npm run build --workspace @zykeco/server-core && npm run build --workspace @zykeco/data-api && npm run build --workspace @zykeco/sync-client && npm run build --workspace @zykeco/sync-server --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "dev": "npm run start --workspace apps/self-host",
