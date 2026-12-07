@@ -38,7 +38,7 @@ export {
   type TimezoneRow,
 } from './read/timezones.js';
 export { readInContext, type ReadContext } from './read/context.js';
-export { createMcpReader, MCP_DEFAULT_LIMIT, MCP_MAX_LIMIT } from './read/mcp.js';
+export { createMcpReader, isMcpRead, MCP_DEFAULT_LIMIT, MCP_MAX_LIMIT } from './read/mcp.js';
 export type {
   McpActivityArgs,
   McpDailyMetricArgs,
@@ -51,6 +51,7 @@ export type {
   McpLogEntryArgs,
   McpPreferencesView,
   McpQueryArgs,
+  McpRead,
   McpReader,
   McpReadOptions,
   McpRow,

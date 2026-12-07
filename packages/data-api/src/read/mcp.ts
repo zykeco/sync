@@ -130,26 +130,53 @@ export interface McpPreferencesView {
   instructions: string;
 }
 
+const MCP_READ = Symbol.for('@zykeco/data-api/mcp-read');
+
+/**
+ * A tool's result together with the preferences read in the same transaction.
+ * The SQL that withholds a hidden Ready Score saw exactly these preferences, so
+ * a server filters, attaches and renders guidance from them rather than from a
+ * read of its own, which a profile write in between could contradict.
+ */
+export interface McpRead<T> {
+  readonly [MCP_READ]: true;
+  result: T;
+  preferences: UserPreferences;
+}
+
+/** Whether a tool handler's output is an {@link McpRead}. */
+export function isMcpRead(value: unknown): value is McpRead<unknown> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as Partial<McpRead<unknown>>)[MCP_READ] === true
+  );
+}
+
+function mcpRead<T>(result: T, ctx: Pick<ReadContext, 'prefs'>): McpRead<T> {
+  return { [MCP_READ]: true, result, preferences: ctx.prefs };
+}
+
 export interface McpReader {
   /** The user's display preferences (all null when none were synced). */
   preferences(): Promise<UserPreferences>;
-  queryCollection(args: McpQueryArgs): Promise<{ rows: McpRow[] }>;
-  listUserTimezones(args: McpTimezoneArgs): Promise<{ rows: McpRow[] }>;
-  getUserProfile(): Promise<{ profile: McpRow | null }>;
-  getUserPreferences(): Promise<McpPreferencesView>;
-  listDailyMetrics(args: McpDailyMetricArgs): Promise<{ rows: McpRow[] }>;
-  listWeeklyMetrics(args: McpWeeklyMetricArgs): Promise<{ rows: McpRow[] }>;
-  listDailyStressBurden(args: McpDateRangeArgs): Promise<{ rows: McpRow[] }>;
+  queryCollection(args: McpQueryArgs): Promise<McpRead<{ rows: McpRow[] }>>;
+  listUserTimezones(args: McpTimezoneArgs): Promise<McpRead<{ rows: McpRow[] }>>;
+  getUserProfile(): Promise<McpRead<{ profile: McpRow | null }>>;
+  getUserPreferences(): Promise<McpRead<McpPreferencesView>>;
+  listDailyMetrics(args: McpDailyMetricArgs): Promise<McpRead<{ rows: McpRow[] }>>;
+  listWeeklyMetrics(args: McpWeeklyMetricArgs): Promise<McpRead<{ rows: McpRow[] }>>;
+  listDailyStressBurden(args: McpDateRangeArgs): Promise<McpRead<{ rows: McpRow[] }>>;
   listHeartRateMinute(
     args: McpHeartRateArgs,
-  ): Promise<{ rows: McpRow[]; nextCursor: number | null }>;
-  listSleepSessions(args: McpDateRangeArgs): Promise<{ rows: McpRow[] }>;
-  listHrZoneHistory(args: McpHrZoneArgs): Promise<{ rows: McpRow[] }>;
-  listActivities(args: McpActivityArgs): Promise<{ rows: McpRow[] }>;
+  ): Promise<McpRead<{ rows: McpRow[]; nextCursor: number | null }>>;
+  listSleepSessions(args: McpDateRangeArgs): Promise<McpRead<{ rows: McpRow[] }>>;
+  listHrZoneHistory(args: McpHrZoneArgs): Promise<McpRead<{ rows: McpRow[] }>>;
+  listActivities(args: McpActivityArgs): Promise<McpRead<{ rows: McpRow[] }>>;
   listLogEntries(
     args: McpLogEntryArgs,
-  ): Promise<{ rows: McpRow[]; definitions: Record<string, McpLogDefinition> }>;
-  getActivity(args: { id: number | string }): Promise<{ activity: McpRow | null }>;
+  ): Promise<McpRead<{ rows: McpRow[]; definitions: Record<string, McpLogDefinition> }>>;
+  getActivity(args: { id: number | string }): Promise<McpRead<{ activity: McpRow | null }>>;
 }
 
 const OPS: Record<McpFilterOp, string> = { eq: '=', gt: '>', gte: '>=', lt: '<', lte: '<=' };
@@ -235,9 +262,9 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
     to: string | undefined,
     metricKey: string | undefined,
     limit: number | undefined,
-  ): Promise<{ rows: McpRow[] }> {
+  ): Promise<McpRead<{ rows: McpRow[] }>> {
     const date = jx(dateKey);
-    const { rows } = await select(client, {
+    const { rows, ctx } = await select(client, {
       collection,
       where: [
         when(from, () => frag(`${date} >= ?`, from!)),
@@ -248,7 +275,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
       orderBy: [`${date} DESC`, `${jx('metricKey')} ASC`],
       limit: limitOf(limit),
     });
-    return { rows: rows.map(metricRow) };
+    return mcpRead({ rows: rows.map(metricRow) }, ctx);
   }
 
   /**
@@ -290,24 +317,27 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
     preferences: () => loadUserPreferences(client),
 
     async queryCollection(args) {
-      if (!isCollection(args.collection)) return { rows: [] };
+      if (!isCollection(args.collection)) {
+        const { ctx } = await readInContext(client, []);
+        return mcpRead({ rows: [] }, ctx);
+      }
       const metricRows = METRIC_KEY_COLLECTIONS.has(args.collection);
       const where = (args.filters ?? []).map((f) =>
         metricRows && f.key === 'metricKey' && f.op === 'eq' && typeof f.value === 'string'
           ? metricKeyIs(f.value)
           : frag(`${jx(f.key)} ${OPS[f.op] ?? '='} ?`, f.value),
       );
-      const { rows } = await select(client, {
+      const { rows, ctx } = await select(client, {
         collection: args.collection,
         where: [...where, metricRows ? hidden : undefined],
         limit: limitOf(args.limit),
       });
-      return { rows: rows.map((r) => (metricRows ? metricKeyed(lift(r)) : lift(r))) };
+      return mcpRead({ rows: rows.map((r) => (metricRows ? metricKeyed(lift(r)) : lift(r))) }, ctx);
     },
 
     async listUserTimezones(args) {
       const ef = jx('effectiveFrom');
-      const { rows } = await select(client, {
+      const { rows, ctx } = await select(client, {
         collection: 'user_timezones',
         where: [
           when(args.since, () => frag(`${ef} >= ?`, args.since!)),
@@ -316,30 +346,34 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
         orderBy: [`${ef} DESC`],
         limit: limitOf(args.limit),
       });
-      return { rows: rows.map(lift) };
+      return mcpRead({ rows: rows.map(lift) }, ctx);
     },
 
     async getUserProfile() {
-      const { rows } = await select(client, { collection: 'user_profile', limit: 1 });
-      return { profile: rows[0] ? lift(rows[0]) : null };
+      const { rows, ctx } = await select(client, { collection: 'user_profile', limit: 1 });
+      return mcpRead({ profile: rows[0] ? lift(rows[0]) : null }, ctx);
     },
 
     async getUserPreferences() {
-      const prefs = await reader.preferences();
-      return {
-        // `rawUnits` is left out: `'default'` means something only to the
-        // device that wrote it, and `units` already holds the resolved value.
-        preferences: {
-          units: prefs.units,
-          weekStartsOn: prefs.weekStartsOn,
-          scoreDisplayMode: prefs.scoreDisplayMode,
-          language: prefs.language,
-          regionLocale: prefs.regionLocale,
-          pinnedMetrics: prefs.pinnedMetrics,
+      const { ctx } = await readInContext(client, []);
+      const prefs = ctx.prefs;
+      return mcpRead(
+        {
+          // `rawUnits` is left out: `'default'` means something only to the
+          // device that wrote it, and `units` already holds the resolved value.
+          preferences: {
+            units: prefs.units,
+            weekStartsOn: prefs.weekStartsOn,
+            scoreDisplayMode: prefs.scoreDisplayMode,
+            language: prefs.language,
+            regionLocale: prefs.regionLocale,
+            pinnedMetrics: prefs.pinnedMetrics,
+          },
+          synced: hasUserPreferences(prefs),
+          instructions: renderPreferenceInstructions(prefs),
         },
-        synced: hasUserPreferences(prefs),
-        instructions: renderPreferenceInstructions(prefs),
-      };
+        ctx,
+      );
     },
 
     listDailyMetrics: (args) =>
@@ -374,13 +408,16 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
         limit: limitOf(args.limit),
         timezones: true,
       });
-      return {
-        rows: rows.map((r) => {
-          const row = lift(r);
-          const peak = finiteOrNull(row.peakScoreUtc);
-          return { ...row, peakScoreTz: peak === null ? null : zoneIso(ctx, peak) };
-        }),
-      };
+      return mcpRead(
+        {
+          rows: rows.map((r) => {
+            const row = lift(r);
+            const peak = finiteOrNull(row.peakScoreUtc);
+            return { ...row, peakScoreTz: peak === null ? null : zoneIso(ctx, peak) };
+          }),
+        },
+        ctx,
+      );
     },
 
     async listHeartRateMinute(args) {
@@ -405,7 +442,10 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
       });
       const last = rows.at(-1);
       const lastMinute = last ? finiteOrNull(last.payload.minuteStartUtc) : null;
-      return { rows: decorated, nextCursor: rows.length === limit ? lastMinute : null };
+      return mcpRead(
+        { rows: decorated, nextCursor: rows.length === limit ? lastMinute : null },
+        ctx,
+      );
     },
 
     async listSleepSessions(args) {
@@ -420,23 +460,23 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
         limit: limitOf(args.limit),
         timezones: true,
       });
-      return { rows: rows.map((r) => sleepSession(r, ctx)) };
+      return mcpRead({ rows: rows.map((r) => sleepSession(r, ctx)) }, ctx);
     },
 
     async listHrZoneHistory(args) {
       const eff = jx('effectiveFromIsoDate');
-      const { rows } = await select(client, {
+      const { rows, ctx } = await select(client, {
         collection: 'hr_zone_history',
         where: [when(args.effectiveFromDate, () => frag(`${eff} >= ?`, args.effectiveFromDate!))],
         orderBy: [`${eff} DESC`],
         limit: limitOf(args.limit),
       });
-      return { rows: rows.map(lift) };
+      return mcpRead({ rows: rows.map(lift) }, ctx);
     },
 
     async listActivities(args) {
       const started = jx('startedAtUtc');
-      const { rows } = await select(client, {
+      const { rows, ctx } = await select(client, {
         collection: 'activities',
         where: [
           when(args.startedFromUtcMs, () => frag(`${started} >= ?`, args.startedFromUtcMs!)),
@@ -445,7 +485,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
         orderBy: [`${started} DESC`],
         limit: limitOf(args.limit),
       });
-      return { rows: rows.map(lift) };
+      return mcpRead({ rows: rows.map(lift) }, ctx);
     },
 
     async listLogEntries(args) {
@@ -497,19 +537,22 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
           },
         ];
       });
-      return { rows: decorated, definitions: Object.fromEntries(referenced) };
+      return mcpRead({ rows: decorated, definitions: Object.fromEntries(referenced) }, ctx);
     },
 
     async getActivity(args) {
       // The id as given: the integer 700 and the text "700" are different ids.
-      const { rows } = await select(client, {
+      const { rows, ctx } = await select(client, {
         collection: 'activities',
         where: [frag('id = ?', bindId(args.id))],
         limit: 1,
         attachment: true,
       });
       const row = rows[0];
-      return { activity: row ? { ...lift(row), attachment: row.attachment ?? null } : null };
+      return mcpRead(
+        { activity: row ? { ...lift(row), attachment: row.attachment ?? null } : null },
+        ctx,
+      );
     },
   };
   return reader;

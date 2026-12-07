@@ -59,6 +59,11 @@ filtered in SQL. It needs only the `records` table, not the change feed. `option
 answers the two servers gave differently before they shared it: `canonicalLoadKeys`,
 `zoneBeforeHistory` and `valueType`.
 
+Every read answers an `McpRead`: the `result` and the `preferences` read in the same transaction.
+A server filters, attaches and renders its preference guidance from those preferences rather than
+reading them again, so a profile written between two reads cannot leave the rows under one score
+mode and the guidance under another. `isMcpRead(value)` tells such an answer from a plain one.
+
 ## Endpoints
 
 | Endpoint                                                                                | Notes                                                        |

@@ -7,7 +7,7 @@ import { after, before, describe, it } from 'node:test';
 import { createClient, type Client } from '@libsql/client';
 import type { RecordWrite } from '@zykeco/sync-protocol';
 
-import { createMcpReader, loadUserPreferences, type SqlClient } from '../src/index.js';
+import { createMcpReader, isMcpRead, loadUserPreferences, type SqlClient } from '../src/index.js';
 import { createTestStore, pushRecords, type TestStore } from './harness.js';
 
 const DAY = '2026-12-01';
@@ -50,7 +50,7 @@ describe('createMcpReader', () => {
         metric(2, DAY, 'steps', 8000),
         metric(3, DAY, 'resting_bpm', 50),
       ]);
-      const { rows } = await createMcpReader(s.client).listDailyMetrics({});
+      const { rows } = (await createMcpReader(s.client).listDailyMetrics({})).result;
       assert.deepEqual(
         rows.map((r) => [r.isoDate, r.metricKey, r.valueType]),
         [
@@ -73,9 +73,11 @@ describe('createMcpReader', () => {
         metric(1, '2026-11-30', 'body_load_score', 40),
         metric(2, DAY, 'load_score', 50),
       ]);
-      const aliased = await createMcpReader(s.client).listDailyMetrics({
-        metricKey: 'body_load_score',
-      });
+      const aliased = (
+        await createMcpReader(s.client).listDailyMetrics({
+          metricKey: 'body_load_score',
+        })
+      ).result;
       assert.deepEqual(
         aliased.rows.map((r) => [r.id, r.metricKey]),
         [
@@ -83,19 +85,21 @@ describe('createMcpReader', () => {
           [1, 'load_score'],
         ],
       );
-      const queried = await createMcpReader(s.client).queryCollection({
-        collection: 'daily_metrics',
-        filters: [{ key: 'metricKey', op: 'eq', value: 'load_score' }],
-      });
+      const queried = (
+        await createMcpReader(s.client).queryCollection({
+          collection: 'daily_metrics',
+          filters: [{ key: 'metricKey', op: 'eq', value: 'load_score' }],
+        })
+      ).result;
       assert.deepEqual(queried.rows.map((r) => r.metricKey).sort(), ['load_score', 'load_score']);
 
       const plain = createMcpReader(s.client, { canonicalLoadKeys: false });
-      const exact = await plain.listDailyMetrics({ metricKey: 'load_score' });
+      const exact = (await plain.listDailyMetrics({ metricKey: 'load_score' })).result;
       assert.deepEqual(
         exact.rows.map((r) => r.id),
         [2],
       );
-      const stored = await plain.queryCollection({ collection: 'daily_metrics' });
+      const stored = (await plain.queryCollection({ collection: 'daily_metrics' })).result;
       assert.deepEqual(stored.rows.map((r) => r.metricKey).sort(), [
         'body_load_score',
         'load_score',
@@ -111,9 +115,11 @@ describe('createMcpReader', () => {
       await put(s, 'weekly_metrics', [
         rec(1, { weekStartIsoDate: DAY, metricKey: 'vo2_max', value: 1 }),
       ]);
-      const { rows } = await createMcpReader(s.client, {
-        valueType: () => 'score',
-      }).listWeeklyMetrics({});
+      const { rows } = (
+        await createMcpReader(s.client, {
+          valueType: () => 'score',
+        }).listWeeklyMetrics({})
+      ).result;
       assert.equal(rows[0]!.valueType, 'score');
     } finally {
       s.close();
@@ -138,24 +144,26 @@ describe('createMcpReader', () => {
         ]);
         const reader = createMcpReader(s.client);
 
-        const page = await reader.listDailyMetrics({ limit: 2 });
+        const page = (await reader.listDailyMetrics({ limit: 2 })).result;
         assert.deepEqual(
           page.rows.map((r) => r.id),
           [4, 5],
         );
-        const daily = await reader.queryCollection({ collection: 'daily_metrics' });
+        const daily = (await reader.queryCollection({ collection: 'daily_metrics' })).result;
         assert.deepEqual(daily.rows.map((r) => r.id).sort(), [4, 5]);
-        const filtered = await reader.queryCollection({
-          collection: 'daily_metrics',
-          filters: [{ key: 'metricKey', op: 'eq', value: 'ready_score' }],
-        });
+        const filtered = (
+          await reader.queryCollection({
+            collection: 'daily_metrics',
+            filters: [{ key: 'metricKey', op: 'eq', value: 'ready_score' }],
+          })
+        ).result;
         assert.deepEqual(filtered.rows, []);
-        const weekly = await reader.listWeeklyMetrics({});
+        const weekly = (await reader.listWeeklyMetrics({})).result;
         assert.deepEqual(
           weekly.rows.map((r) => r.id),
           [7],
         );
-        const weeklyRaw = await reader.queryCollection({ collection: 'weekly_metrics' });
+        const weeklyRaw = (await reader.queryCollection({ collection: 'weekly_metrics' })).result;
         assert.deepEqual(
           weeklyRaw.rows.map((r) => r.id),
           [7],
@@ -172,7 +180,7 @@ describe('createMcpReader', () => {
         let version = 1;
         for (const mode of [undefined, 'numbers', 'wording']) {
           await put(s, 'user_profile', [rec(1, { scoreDisplayMode: mode }, version++)]);
-          const { rows } = await createMcpReader(s.client).listDailyMetrics({});
+          const { rows } = (await createMcpReader(s.client).listDailyMetrics({})).result;
           assert.equal(rows.length, 1, String(mode));
         }
       } finally {
@@ -192,14 +200,16 @@ describe('createMcpReader', () => {
         rec(2, { isoDate: '2025-12-31', peakScoreUtc: before }),
         rec(3, { isoDate: '2025-12-30' }),
       ]);
-      const oldest = await createMcpReader(s.client).listDailyStressBurden({});
+      const oldest = (await createMcpReader(s.client).listDailyStressBurden({})).result;
       assert.deepEqual(
         oldest.rows.map((r) => r.peakScoreTz),
         ['2026-05-19T12:01:02+02:00', '2025-12-31T13:00:00+01:00', null],
       );
-      const none = await createMcpReader(s.client, {
-        zoneBeforeHistory: 'none',
-      }).listDailyStressBurden({});
+      const none = (
+        await createMcpReader(s.client, {
+          zoneBeforeHistory: 'none',
+        }).listDailyStressBurden({})
+      ).result;
       assert.deepEqual(
         none.rows.map((r) => r.peakScoreTz),
         ['2026-05-19T12:01:02+02:00', null, null],
@@ -228,7 +238,7 @@ describe('createMcpReader', () => {
         ),
         rec('night-0', { isoDate: '2026-05-18' }, 8),
       ]);
-      const { rows } = await createMcpReader(s.client).listSleepSessions({});
+      const { rows } = (await createMcpReader(s.client).listSleepSessions({})).result;
       assert.deepEqual(rows[0], {
         id: 'night-1',
         updatedAt: 9,
@@ -263,29 +273,31 @@ describe('createMcpReader', () => {
         rec(3, { minuteStartUtc: m(2), bpmMean: 62, deviceId: 1 }),
       ]);
       const reader = createMcpReader(s.client);
-      const first = await reader.listHeartRateMinute({ limit: 2 });
+      const first = (await reader.listHeartRateMinute({ limit: 2 })).result;
       assert.deepEqual(
         first.rows.map((r) => r.id),
         [1, 'b:1'],
       );
       assert.equal(first.nextCursor, m(1));
       assert.equal(first.rows[0]!.minuteStartTz, null);
-      const second = await reader.listHeartRateMinute({ limit: 2, cursor: m(1) });
+      const second = (await reader.listHeartRateMinute({ limit: 2, cursor: m(1) })).result;
       assert.deepEqual(
         second.rows.map((r) => r.id),
         [3],
       );
       assert.equal(second.nextCursor, null);
-      const bounded = await reader.listHeartRateMinute({
-        fromUtcMs: m(0),
-        toUtcMs: m(2),
-        deviceId: 1,
-      });
+      const bounded = (
+        await reader.listHeartRateMinute({
+          fromUtcMs: m(0),
+          toUtcMs: m(2),
+          deviceId: 1,
+        })
+      ).result;
       assert.deepEqual(
         bounded.rows.map((r) => r.id),
         [1, 3],
       );
-      const byText = await reader.listHeartRateMinute({ deviceId: 'b' });
+      const byText = (await reader.listHeartRateMinute({ deviceId: 'b' })).result;
       assert.deepEqual(
         byText.rows.map((r) => r.id),
         ['b:1'],
@@ -303,15 +315,16 @@ describe('createMcpReader', () => {
         rec('a-1', { type: 'ride', startedAtUtc: 2 }),
       ] as RecordWrite[]);
       const reader = createMcpReader(s.client);
-      assert.deepEqual((await reader.getActivity({ id: 700 })).activity, {
+      assert.deepEqual((await reader.getActivity({ id: 700 })).result.activity, {
         id: 700,
         type: 'run',
         startedAtUtc: 1,
         attachment: { heartRate: [120] },
       });
-      assert.equal((await reader.getActivity({ id: '700' })).activity, null);
-      assert.deepEqual((await reader.getActivity({ id: 'a-1' })).activity?.attachment, null);
-      const listed = await reader.listActivities({ startedFromUtcMs: 1, startedToUtcMs: 2 });
+      assert.equal((await reader.getActivity({ id: '700' })).result.activity, null);
+      assert.deepEqual((await reader.getActivity({ id: 'a-1' })).result.activity?.attachment, null);
+      const listed = (await reader.listActivities({ startedFromUtcMs: 1, startedToUtcMs: 2 }))
+        .result;
       assert.deepEqual(
         listed.rows.map((r) => r.id),
         ['a-1', 700],
@@ -355,7 +368,7 @@ describe('createMcpReader', () => {
         rec(5, { definitionId: 'magnesium', isoDate: '2026-05-16' }),
       ]);
       const reader = createMcpReader(s.client);
-      const { rows, definitions } = await reader.listLogEntries({});
+      const { rows, definitions } = (await reader.listLogEntries({})).result;
       assert.deepEqual(
         rows.map((r) => r.id),
         [1, 2, 3, 5],
@@ -379,10 +392,12 @@ describe('createMcpReader', () => {
       assert.ok(Object.hasOwn(definitions, '__proto__'));
       assert.equal(definitions.usr_mag!.fields?.[0]?.unit, 'mg');
 
-      const filtered = await reader.listLogEntries({
-        definitionId: 'usr_mag',
-        isoDateTo: '2026-05-18',
-      });
+      const filtered = (
+        await reader.listLogEntries({
+          definitionId: 'usr_mag',
+          isoDateTo: '2026-05-18',
+        })
+      ).result;
       assert.deepEqual(
         filtered.rows.map((r) => r.id),
         [2],
@@ -403,13 +418,13 @@ describe('createMcpReader', () => {
     ]);
     await withZones(store);
     const reader = createMcpReader(store.client);
-    assert.deepEqual((await reader.getUserProfile()).profile?.pinnedMetrics, '["rhr"]');
-    const zones = await reader.listUserTimezones({ since: DST });
+    assert.deepEqual((await reader.getUserProfile()).result.profile?.pinnedMetrics, '["rhr"]');
+    const zones = (await reader.listUserTimezones({ since: DST })).result;
     assert.deepEqual(
       zones.rows.map((r) => r.id),
       [2],
     );
-    const view = await reader.getUserPreferences();
+    const view = (await reader.getUserPreferences()).result;
     assert.equal(view.synced, true);
     assert.equal(view.preferences.units.measurement, 'imperial');
     assert.deepEqual(view.preferences.pinnedMetrics, ['rhr']);
@@ -418,9 +433,48 @@ describe('createMcpReader', () => {
   });
 
   it('returns no rows for an unknown collection', async () => {
-    assert.deepEqual(await createMcpReader(store.client).queryCollection({ collection: 'nope' }), {
-      rows: [],
-    });
+    const read = await createMcpReader(store.client).queryCollection({ collection: 'nope' });
+    assert.deepEqual(read.result, { rows: [] });
+    assert.equal(isMcpRead(read), true);
+  });
+
+  it('returns each result with the preferences its own read saw', async () => {
+    const s = await createTestStore();
+    try {
+      await put(s, 'user_profile', [rec(1, { scoreDisplayMode: 'hide', language: 'de' })]);
+      await put(s, 'daily_metrics', [
+        metric(1, DAY, 'ready_score', 70),
+        metric(2, DAY, 'steps', 8000),
+      ]);
+      const reader = createMcpReader(s.client);
+      const hidden = await reader.listDailyMetrics({});
+      assert.equal(hidden.preferences.scoreDisplayMode, 'hide');
+      assert.equal(hidden.preferences.language, 'de');
+      assert.deepEqual(
+        hidden.result.rows.map((r) => r.id),
+        [2],
+      );
+
+      await put(s, 'user_profile', [rec(1, { scoreDisplayMode: 'numbers' }, 2)]);
+      const shown = await reader.listDailyMetrics({});
+      assert.equal(shown.preferences.scoreDisplayMode, 'numbers');
+      assert.deepEqual(shown.result.rows.map((r) => r.id).sort(), [1, 2]);
+
+      for (const read of [
+        await reader.getUserProfile(),
+        await reader.getUserPreferences(),
+        await reader.listUserTimezones({}),
+        await reader.listSleepSessions({}),
+        await reader.getActivity({ id: 1 }),
+      ]) {
+        assert.equal(isMcpRead(read), true);
+        assert.equal(read.preferences.scoreDisplayMode, 'numbers');
+      }
+      assert.equal(isMcpRead({ result: [], preferences: shown.preferences }), false);
+      assert.equal(isMcpRead(null), false);
+    } finally {
+      s.close();
+    }
   });
 });
 
@@ -448,8 +502,8 @@ describe('createMcpReader on a store without the change feed', () => {
 
   it('reads every tool and the preferences', async () => {
     const reader = createMcpReader(client as SqlClient);
-    assert.equal((await reader.listDailyMetrics({})).rows.length, 1);
-    assert.equal((await reader.listSleepSessions({})).rows.length, 0);
+    assert.equal((await reader.listDailyMetrics({})).result.rows.length, 1);
+    assert.equal((await reader.listSleepSessions({})).result.rows.length, 0);
     assert.equal((await loadUserPreferences(client)).language, 'de');
   });
 });
