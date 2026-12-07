@@ -9,6 +9,7 @@
   "include": ["src/**/*"],
   "references": [
     { "path": "../../packages/sync-protocol" },
-    { "path": "../../packages/server-core" }
+    { "path": "../../packages/server-core" },
+    { "path": "../../packages/data-api" }
   ]
 }

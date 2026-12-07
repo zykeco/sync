@@ -2,9 +2,9 @@
 
 Self-hosted sync server for the Zyke mobile app. A small [Hono](https://hono.dev) HTTP service backed by [libsql](https://github.com/tursodatabase/libsql) and [Drizzle ORM](https://orm.drizzle.team), validated end-to-end with [TypeBox](https://github.com/sinclairzx81/typebox) schemas from [`@zykeco/sync-protocol`](https://www.npmjs.com/package/@zykeco/sync-protocol).
 
-- **Single-tenant, secret-gated.** One server per deployment; two bearer secrets (`READ_SECRET`, `WRITE_SECRET`).
-- **Writes + hard-deletes only.** No read API surface — the mobile client is the source of truth, the server is a durable buffer for backup/restore.
-- **Schemaless `sleep_sessions`.** Domain fields live inside a JSON `payload`, so the mobile app evolves the shape without a server release.
+- **Single-tenant, secret-gated.** One server per deployment; two bearer secrets (`READ_SECRET`, `WRITE_SECRET`), plus optional read-only `API_KEYS`.
+- **Sync writes from the app, reads for everyone else.** The app pushes and deletes over `/v1/sync`; your data is readable over the [REST data API](#rest-data-api) (`/v1/data`) and the [MCP server](#mcp-server).
+- **Schemaless records.** Every collection is stored as a JSON `payload`, so the mobile app evolves the shape without a server release.
 - **Three CLI bins.** `zyke-sync-startup`, `zyke-sync-upgrade`, and `zyke-sync-migrate` cover first-run setup, version bumps, and ad-hoc migrations.
 
 Requires **Node ≥ 24** and **npm ≥ 11**.
@@ -50,15 +50,17 @@ The server reads these via `process.env` (and `.env` if present):
 | -------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `PORT`         | `3000`                | HTTP listen port.                                                                                                                                                                                |
 | `DATABASE_URL` | `file:./data/sync.db` | libsql connection string. Accepts local SQLite (`file:`) or remote libsql/Turso.                                                                                                                 |
-| `READ_SECRET`  | _required_            | Bearer token for read endpoints (currently unused — reads are not exposed).                                                                                                                      |
-| `WRITE_SECRET` | _required_            | Bearer token for write + delete + wipe endpoints.                                                                                                                                                |
+| `READ_SECRET`  | _required_            | Read-only secret: grants `data:read` on the REST data API, and is the password of the MCP consent screen and `client_credentials` grant.                                                         |
+| `WRITE_SECRET` | _required_            | Bearer token for the sync write, delete and wipe endpoints. On the REST data API it holds every scope.                                                                                           |
 | `PUBLIC_URL`   | _unset_               | Public base URL, e.g. `https://sync.example.com`. Used as the OAuth issuer for MCP discovery + redirect URLs. **Set this when running behind a TLS-terminating reverse proxy** (see MCP server). |
 
-`zyke-sync-startup` generates 32-byte hex values for both secrets if they're missing, writes the file with mode `0600`, and leaves existing values alone on subsequent runs.
+`zyke-sync-startup` generates 32-byte hex values for both secrets if they're missing, writes the file with mode `0600`, and leaves existing values alone on subsequent runs. It only fills in `PORT`, `DATABASE_URL`, `READ_SECRET` and `WRITE_SECRET`: every other line of `.env` (`API_KEYS`, `MCP_*`, comments) is kept as it is.
+
+The REST data API and the MCP server have their own variables, see [REST data API](#rest-data-api) and [MCP server](#mcp-server).
 
 ## HTTP API
 
-All write endpoints take `Authorization: Bearer ${WRITE_SECRET}` and respond with JSON.
+All sync endpoints (`/v1/sync`) take `Authorization: Bearer ${WRITE_SECRET}` and respond with JSON.
 
 ### Health
 
@@ -79,13 +81,14 @@ reply: { stored: string[], serverNowMs: number }
 ```
 
 A `RecordEnvelope` is `{ id: string, updatedAt: number, payloadVersion: number, payload: object, attachment?: object | null }`.
-Upserts by `(collection, id)` with a **last-write-wins** guard on `updatedAt` — older writes are
-silently ignored. `attachment` holds an optional heavy secondary blob (e.g. an activity's
-heart-rate samples) and is excluded from list-style MCP reads.
+Upserts by `(collection, id)` with a **last-write-wins** guard on `updatedAt`: older or equal
+writes are ignored and left out of `stored`. `attachment` holds an optional heavy secondary blob
+(e.g. an activity's heart-rate samples) and is excluded from list-style reads.
 
-Known collections (anything else → 404): `daily_metrics`, `weekly_metrics`, `sleep_sessions`,
+Known collections (anything else answers 404): `daily_metrics`, `weekly_metrics`, `sleep_sessions`,
 `user_timezones`, `user_profile`, `daily_stress_burden`, `heart_rate_minute`, `hr_zone_history`,
-`activities`, `instant_metrics`, `log_entries`.
+`activities`, `instant_metrics`, `log_entries`, `log_types`, `body_state_events`,
+`vo2max_calibrations`.
 
 ### Generic hard-delete
 
@@ -96,7 +99,7 @@ body:  { ids: string[] }        // max 500
 reply: { deleted: string[], serverNowMs: number }
 ```
 
-Missing ids are silent successes — safe to retry.
+Missing ids are silent successes (left out of `deleted`), so a delete is safe to retry.
 
 ### Wipe everything (destructive)
 
@@ -107,14 +110,85 @@ body:  { confirm: "wipe-all-data" }
 reply: { deleted: number, serverNowMs: number }
 ```
 
-Deletes every record across all collections (blobs untouched). The literal `confirm` string is enforced at the protocol layer.
+Deletes every record across all collections (blobs untouched) and reports how many. The literal `confirm` string is enforced at the protocol layer.
+
+Every accepted write, delete and wipe also updates the store's change feed, which the REST API's
+`/v1/data/changes` reads: a skipped stale write does not appear in it, a delete leaves a tombstone
+(kept 90 days, pruned at start and daily), and a wipe starts a new epoch, so cursors from before
+it answer `410 cursor_expired`.
+
+## REST data API
+
+The server mounts the shared Zyke REST data API ([`@zykeco/data-api`](https://www.npmjs.com/package/@zykeco/data-api)),
+the same API Zyke Cloud serves: same endpoints, query parameters, responses and errors. It reads the
+synced records; it never writes.
+
+| Path                   | Auth             | Purpose                                                                                                                   |
+| ---------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/openapi.json` | none             | The OpenAPI 3.1 document of every endpoint (server URL: `PUBLIC_URL` if set).                                             |
+| `GET /v1/whoami`       | any valid secret | `{ server: "self-hosted", scopes, keyId? }`                                                                               |
+| `GET /v1/data/*`       | `data:read`      | Typed resources (daily metrics, sleep, activities, heart rate, …), raw records, and the change feed (`/v1/data/changes`). |
+
+Read the OpenAPI document for the full list. Lists are cursor-paginated (`limit` up to 1000,
+`nextCursor`), errors are `{ code, message, details? }` with the HTTP status, and every answer is
+`Cache-Control: no-store`. A hidden Ready Score (the user's display preference) never leaves any
+endpoint. There are no webhooks on the self-hosted server (a Zyke Cloud feature): `/v1/webhooks`
+is not mounted.
+
+### Credentials
+
+Send `Authorization: Bearer <secret>`. MCP OAuth tokens are not accepted here.
+
+| Secret              | Scopes                                  | `keyId` in `/v1/whoami` |
+| ------------------- | --------------------------------------- | ----------------------- |
+| `READ_SECRET`       | `data:read`                             | none                    |
+| `WRITE_SECRET`      | every scope (`data:read`, `webhooks:*`) | none                    |
+| an `API_KEYS` entry | `data:read`                             | the entry's name        |
+
+`API_KEYS` gives each integration its own read-only key, so you can hand one out and revoke it by
+removing its entry (then restart). The keys work only on `/v1/whoami` and `/v1/data/*`: never on
+`/v1/sync` and never on the MCP server. Secrets are compared in constant time and never logged.
+
+| Var                | Default | Purpose                                                                                                                                                                                                                                                   |
+| ------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `REST_API_ENABLED` | `true`  | Set `false` to not mount `/v1/data`, `/v1/whoami` and `/v1/openapi.json` (they answer 404). `/v1/sync`, `/v1/health` and MCP are unaffected.                                                                                                              |
+| `API_KEYS`         | _empty_ | Extra read-only keys: `name:secret` pairs, comma separated. Names are 1 to 64 of `A-Z a-z 0-9 _ . -` and unique; each secret is at least 32 characters, unique, and differs from `READ_SECRET` and `WRITE_SECRET`. The server refuses to start otherwise. |
+
+```bash
+# .env: generate each secret with `openssl rand -hex 32`
+API_KEYS=grafana:<64 hex characters>,backup-check:<64 hex characters>
+```
+
+### Verify it
+
+```bash
+HOST=https://sync.example.com
+KEY=<an API_KEYS secret, or READ_SECRET>
+
+# The API is mounted (no credential needed):
+curl -s $HOST/v1/openapi.json | head -c 200
+
+# The key is accepted and holds data:read:
+curl -s -H "Authorization: Bearer $KEY" $HOST/v1/whoami
+# -> {"server":"self-hosted","scopes":["data:read"],"keyId":"grafana"}
+
+# Read data:
+curl -s -H "Authorization: Bearer $KEY" "$HOST/v1/data/collections"
+curl -s -H "Authorization: Bearer $KEY" "$HOST/v1/data/daily-metrics?from=2026-12-01&limit=10"
+
+# Follow every change since the last read (keep nextCursor between runs):
+curl -s -H "Authorization: Bearer $KEY" "$HOST/v1/data/changes?limit=100"
+```
+
+A `401 unauthorized` means the token is not one of the secrets; a `404` on all three paths means
+`REST_API_ENABLED=false`.
 
 ## MCP server
 
 The server ships an [MCP](https://modelcontextprotocol.io) endpoint at `POST /mcp` that exposes read-only tools over your synced data. Auth supports two OAuth 2.1 flows:
 
 - **`authorization_code` + PKCE** — for interactive clients like the Claude.ai web app and Claude Desktop "Custom Connectors". Dynamic Client Registration (RFC 7591) is supported.
-- **`client_credentials`** — for headless agents / CLIs that hold the `READ_SECRET` directly.
+- **`client_credentials`**: for headless agents / CLIs that hold the `READ_SECRET` directly. (`API_KEYS` entries are not accepted by MCP.)
 
 ### Required env vars
 
@@ -213,8 +287,7 @@ just re-requests with the static secret.)
 
 ## Data model
 
-- **`daily_metrics`**, **`weekly_metrics`** — `{ id (PK), isoDate / weekStartIsoDate, metricKey, value, createdAt, updatedAt }`. Composite unique on `(date, metricKey)`.
-- **`sleep_sessions`** — schemaless envelope: `{ id (PK), isoDate, updatedAt, payloadVersion, payload (JSON) }`.
+One `records` table keyed by `(collection, id)`: `{ updatedAt, payloadVersion, payload (JSON), attachment (JSON, optional), syncedAt }`, plus the change feed (`change_seq`, `record_tombstones`, `store_meta`). The domain shape of each collection lives in `payload` and is owned by the app; the REST data API maps it onto its typed resources.
 
 All timestamps are epoch milliseconds. `id`s are client-generated: a non-negative integer or a string of 1–128 characters (no autoincrement on the server; the type is kept, so `5` and `"5"` are different ids).
 

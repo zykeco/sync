@@ -14,7 +14,23 @@ export interface Env {
    */
   publicUrl: string | null;
   mcp: McpEnv | null;
+  /** The REST data API (`/v1/data`, `/v1/whoami`, `/v1/openapi.json`); null when disabled. */
+  restApi: RestApiEnv | null;
 }
+
+export interface RestApiEnv {
+  /** Extra read-only keys from `API_KEYS`; each grants `data:read` only. */
+  apiKeys: ApiKey[];
+}
+
+/** One `API_KEYS` entry. The name is public (it is the key id in `/v1/whoami`). */
+export interface ApiKey {
+  name: string;
+  secret: string;
+}
+
+/** The shortest secret `API_KEYS` accepts. */
+export const API_KEY_MIN_LENGTH = 32;
 
 export interface McpEnv {
   clientId: string;
@@ -60,7 +76,63 @@ export function loadEnv(): Env {
     };
   }
 
-  return { port, databaseUrl, readSecret, writeSecret, publicUrl, mcp };
+  const restEnabled = (process.env.REST_API_ENABLED ?? 'true').toLowerCase() !== 'false';
+  let restApi: RestApiEnv | null = null;
+  if (restEnabled) {
+    const apiKeys = parseApiKeys(process.env.API_KEYS ?? '');
+    const reused = apiKeys.find((k) => k.secret === readSecret || k.secret === writeSecret);
+    if (reused) {
+      throw new Error(
+        `API_KEYS entry ${reused.name}: the secret must differ from READ_SECRET and WRITE_SECRET`,
+      );
+    }
+    restApi = { apiKeys };
+  }
+
+  return { port, databaseUrl, readSecret, writeSecret, publicUrl, mcp, restApi };
+}
+
+const API_KEY_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/**
+ * Parses `API_KEYS`: `name:secret` entries separated by commas. The secret is
+ * everything after the first colon. Names must be unique and match
+ * `[A-Za-z0-9_.-]{1,64}`; secrets must be unique and at least
+ * {@link API_KEY_MIN_LENGTH} characters. Errors name the entry by position or
+ * name, never by its secret, so a typo never prints a key into a log.
+ */
+export function parseApiKeys(raw: string): ApiKey[] {
+  const keys: ApiKey[] = [];
+  const entries = raw
+    .split(',')
+    .map((e) => e.trim())
+    .filter(Boolean);
+  entries.forEach((entry, index) => {
+    const colon = entry.indexOf(':');
+    if (colon < 0) {
+      throw new Error(`API_KEYS entry ${index + 1} is not in the form name:secret`);
+    }
+    const name = entry.slice(0, colon).trim();
+    const secret = entry.slice(colon + 1).trim();
+    if (!API_KEY_NAME.test(name)) {
+      throw new Error(
+        `API_KEYS entry ${index + 1}: the name must be 1 to 64 characters of A-Z, a-z, 0-9, _ . -`,
+      );
+    }
+    if (secret.length < API_KEY_MIN_LENGTH) {
+      throw new Error(
+        `API_KEYS entry ${name}: the secret must be at least ${API_KEY_MIN_LENGTH} characters (got ${secret.length})`,
+      );
+    }
+    if (keys.some((k) => k.name === name)) {
+      throw new Error(`API_KEYS entry ${name}: the name is used twice`);
+    }
+    if (keys.some((k) => k.secret === secret)) {
+      throw new Error(`API_KEYS entry ${name}: the secret is used by another entry`);
+    }
+    keys.push({ name, secret });
+  });
+  return keys;
 }
 
 /**
