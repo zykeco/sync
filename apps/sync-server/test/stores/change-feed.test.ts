@@ -6,6 +6,7 @@ import { afterEach, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import type { Client } from '@libsql/client';
+import { DATA_API_INDEXES } from '@zykeco/data-api';
 import {
   CHANGE_FEED_INSTALL,
   CHANGE_FEED_MIGRATION,
@@ -57,7 +58,10 @@ async function migratedStore(): Promise<{ db: Db; client: Client }> {
   return { db, client: db.$client };
 }
 
-/** A bare `records` table upgraded with `CHANGE_FEED_MIGRATION`, as the hosted backend does. */
+/**
+ * A bare `records` table upgraded with `CHANGE_FEED_MIGRATION` and the REST
+ * read indexes (`DATA_API_INDEXES`), as the hosted backend's `ensureChangeFeed` does.
+ */
 async function rawStore(
   before: (client: Client) => Promise<void> = async () => {},
 ): Promise<{ db: Db; client: Client }> {
@@ -65,7 +69,7 @@ async function rawStore(
   const client = db.$client;
   await client.execute(PRE_FEED_RECORDS_DDL);
   await before(client);
-  await client.batch([...CHANGE_FEED_MIGRATION], 'write');
+  await client.batch([...CHANGE_FEED_MIGRATION, ...DATA_API_INDEXES], 'write');
   return { db, client };
 }
 

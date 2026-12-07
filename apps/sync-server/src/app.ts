@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 
 import type { Db } from './db/client.js';
 import type { Env } from './env.js';
+import { restRoutes } from './rest/routes.js';
 import { healthRoutes } from './routes/health.js';
 import { mcpRoutes } from './routes/mcp.js';
 import { recordsRoutes } from './routes/records.js';
@@ -21,6 +22,21 @@ export function buildApp(db: Db, env: Env): Hono {
   // collection routes only match `/v1/sync/:collection/(batch|delete)`.
   app.route('/v1/sync/wipe', wipeRoutes(store, auth));
   app.route('/v1/sync', recordsRoutes(store, auth));
+
+  // The REST data API: `/v1/whoami`, `/v1/openapi.json`, `/v1/data/*`. Not
+  // mounted at all when `REST_API_ENABLED=false`, so those paths answer 404.
+  if (env.restApi) {
+    app.route(
+      '/',
+      restRoutes({
+        db,
+        readSecret: env.readSecret,
+        writeSecret: env.writeSecret,
+        publicUrl: env.publicUrl,
+        restApi: env.restApi,
+      }),
+    );
+  }
 
   if (env.mcp) {
     const { mcp, discovery } = mcpRoutes({ db, env, mcp: env.mcp });

@@ -14,7 +14,23 @@ export interface Env {
    */
   publicUrl: string | null;
   mcp: McpEnv | null;
+  /** The REST data API (`/v1/data`, `/v1/whoami`, `/v1/openapi.json`); null when disabled. */
+  restApi: RestApiEnv | null;
 }
+
+export interface RestApiEnv {
+  /** Extra read-only keys from `API_KEYS`; each grants `data:read` only. */
+  apiKeys: ApiKey[];
+}
+
+/** One `API_KEYS` entry. The name is public (it is the key id in `/v1/whoami`). */
+export interface ApiKey {
+  name: string;
+  secret: string;
+}
+
+/** The shortest secret `API_KEYS` accepts. */
+export const API_KEY_MIN_LENGTH = 32;
 
 export interface McpEnv {
   clientId: string;
@@ -60,7 +76,97 @@ export function loadEnv(): Env {
     };
   }
 
-  return { port, databaseUrl, readSecret, writeSecret, publicUrl, mcp };
+  let restApi: RestApiEnv | null = null;
+  if (booleanEnv('REST_API_ENABLED', true)) {
+    const apiKeys = parseApiKeys(process.env.API_KEYS ?? '');
+    // A key is read-only and revocable on its own: it must never also be the
+    // sync write secret, the read secret or the MCP signing secret (removing
+    // the entry would not revoke what those grant). The signing secret is
+    // checked whenever it is set, also while MCP is off.
+    const tokenSecret = process.env.MCP_TOKEN_SECRET ?? '';
+    const reused = apiKeys.find(
+      (k) =>
+        k.secret === readSecret ||
+        k.secret === writeSecret ||
+        (tokenSecret !== '' && k.secret === tokenSecret),
+    );
+    if (reused) {
+      throw new Error(
+        `API_KEYS entry ${reused.name}: the secret must differ from READ_SECRET, WRITE_SECRET and MCP_TOKEN_SECRET`,
+      );
+    }
+    restApi = { apiKeys };
+  }
+
+  return { port, databaseUrl, readSecret, writeSecret, publicUrl, mcp, restApi };
+}
+
+const API_KEY_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/**
+ * An API key secret is one bearer token: the RFC 6750 `b64token` characters
+ * (letters, digits, `-._~+/`, then optional trailing `=`), no whitespace, so
+ * `Authorization: Bearer <secret>` carries exactly one component.
+ */
+const API_KEY_SECRET = /^[A-Za-z0-9\-._~+/]+=*$/;
+
+/**
+ * Parses a `true` / `false` switch (trimmed, any case). Unset or empty keeps
+ * `def`; anything else fails startup, so a typo never silently turns a
+ * switch on.
+ */
+function booleanEnv(name: string, def: boolean): boolean {
+  const raw = (process.env[name] ?? '').trim().toLowerCase();
+  if (raw === '') return def;
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  throw new Error(`${name} must be true or false`);
+}
+
+/**
+ * Parses `API_KEYS`: `name:secret` entries separated by commas. The secret is
+ * everything after the first colon. Names must be unique and match
+ * `[A-Za-z0-9_.-]{1,64}`; secrets must be unique, one bearer token
+ * (`API_KEY_SECRET`) and at least {@link API_KEY_MIN_LENGTH} characters. Errors name the entry by position or
+ * name, never by its secret, so a typo never prints a key into a log.
+ */
+export function parseApiKeys(raw: string): ApiKey[] {
+  const keys: ApiKey[] = [];
+  const entries = raw
+    .split(',')
+    .map((e) => e.trim())
+    .filter(Boolean);
+  entries.forEach((entry, index) => {
+    const colon = entry.indexOf(':');
+    if (colon < 0) {
+      throw new Error(`API_KEYS entry ${index + 1} is not in the form name:secret`);
+    }
+    const name = entry.slice(0, colon).trim();
+    const secret = entry.slice(colon + 1).trim();
+    if (!API_KEY_NAME.test(name)) {
+      throw new Error(
+        `API_KEYS entry ${index + 1}: the name must be 1 to 64 characters of A-Z, a-z, 0-9, _ . -`,
+      );
+    }
+    if (!API_KEY_SECRET.test(secret)) {
+      throw new Error(
+        `API_KEYS entry ${name}: the secret must be one token of A-Z, a-z, 0-9, - . _ ~ + / (optionally ending in =), without spaces`,
+      );
+    }
+    if (secret.length < API_KEY_MIN_LENGTH) {
+      throw new Error(
+        `API_KEYS entry ${name}: the secret must be at least ${API_KEY_MIN_LENGTH} characters (got ${secret.length})`,
+      );
+    }
+    if (keys.some((k) => k.name === name)) {
+      throw new Error(`API_KEYS entry ${name}: the name is used twice`);
+    }
+    if (keys.some((k) => k.secret === secret)) {
+      throw new Error(`API_KEYS entry ${name}: the secret is used by another entry`);
+    }
+    keys.push({ name, secret });
+  });
+  return keys;
 }
 
 /**

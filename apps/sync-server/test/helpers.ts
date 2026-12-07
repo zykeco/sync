@@ -4,7 +4,7 @@ import type { Hono } from 'hono';
 import { buildApp } from '../src/app.js';
 import { createDb, type Db } from '../src/db/client.js';
 import { runMigrations } from '../src/db/migrate.js';
-import type { Env } from '../src/env.js';
+import type { ApiKey, Env } from '../src/env.js';
 
 export interface TestContext {
   url: string;
@@ -24,6 +24,10 @@ export interface TestEnvOverrides {
   readSecret?: string;
   writeSecret?: string;
   publicUrl?: string | null;
+  /** Mounts the REST data API (default true). */
+  restApiEnabled?: boolean;
+  /** `API_KEYS` entries (default none). */
+  apiKeys?: ApiKey[];
 }
 
 import { mkdtempSync } from 'node:fs';
@@ -49,6 +53,7 @@ export function makeEnv(overrides: TestEnvOverrides = {}): Env {
             refreshTtlSeconds: overrides.mcpRefreshTtlSeconds ?? 2592000,
             refreshMaxTtlSeconds: overrides.mcpRefreshMaxTtlSeconds ?? 7776000,
           },
+    restApi: overrides.restApiEnabled === false ? null : { apiKeys: overrides.apiKeys ?? [] },
   };
 }
 
@@ -59,7 +64,10 @@ export async function startTestApp(overrides: TestEnvOverrides = {}): Promise<Te
   const app: Hono = buildApp(db, env);
 
   return new Promise<TestContext>((resolve) => {
-    const srv: ServerType = serve({ fetch: app.fetch, port: 0 }, (info) => {
+    // Bound to 127.0.0.1, the address the tests call: a server on every
+    // interface can get a port another process already holds on 127.0.0.1,
+    // and the tests would then reach that process instead.
+    const srv: ServerType = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }, (info) => {
       const url = `http://127.0.0.1:${info.port}`;
       resolve({
         url,
