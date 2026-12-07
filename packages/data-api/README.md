@@ -77,15 +77,28 @@ The webhook core: Standard Webhooks signing, the events and a delivery engine ov
 the server implements (`createMemoryWebhookStore()` is the reference implementation of its contract).
 
 ```ts
-import { createWebhookEngine, initialCursor } from '@zykeco/data-api';
+import { createSendGate, createWebhookEngine, initialCursor } from '@zykeco/data-api';
 
+const gate = createSendGate(); // one per owner, for as long as the process runs
 const engine = createWebhookEngine({
   store, // the owner's WebhookStore: endpoints, cursors, deliveries
   openRecords: () => db.$client, // the owner's records store
-  validateTarget, // optional: refuse a target before every attempt (SSRF guard)
+  // Required. For endpoints a user configures, a transport that enforces the target policy on the
+  // connection it opens: resolve the host, refuse private and loopback addresses, connect to the
+  // checked address (a pinned lookup), so DNS cannot change between check and connect. A
+  // self-hosted server delivering into its own network passes the global fetch.
+  fetch: guardedFetch,
+  gate,
 });
 setInterval(() => void engine.tick(), 2000); // dispatch, then send what is due; single-flight
+
+// A wipe purge and every endpoint change run in the gate's exclusive section: they wait for an
+// attempt in flight, and no attempt starts before they commit.
+await gate.exclusive(() => store.purgeForWipe({ wipeId, deliveries: wipedDeliveries }));
 ```
+
+`validateTarget` is an optional pre-check before every attempt (a refusal is a failed attempt). It
+cannot bind its answer to the connection the transport opens, so it never replaces a guarded `fetch`.
 
 - **The change feed is the outbox.** `dispatch` reads each enabled endpoint's changes since its
   cursor and, in one `commitDispatch` (a compare-and-swap on the endpoint's revision and cursor),

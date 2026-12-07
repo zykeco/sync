@@ -1,8 +1,10 @@
 import { randomBytes } from 'node:crypto';
 
+import { isReadyScoreMetricKey } from '@zykeco/sync-protocol';
+
 import { encodeFeedCursor, type CursorState } from '../cursor.js';
 import { rawRecord, recordOf } from '../read/records.js';
-import { idOf, type SqlRow } from '../sql.js';
+import { idOf, parseJsonColumn, type SqlRow } from '../sql.js';
 import type { NewDelivery, ResyncReason, WebhookEndpoint, WebhookEventType } from './model.js';
 
 /** Ids per `records.changed` event; a larger change is split into several events. */
@@ -42,6 +44,23 @@ export interface ChangeEventsInput {
   to: number;
   now: number;
   newId?: () => string;
+}
+
+const METRIC_COLLECTIONS = new Set(['daily_metrics', 'weekly_metrics']);
+
+/**
+ * Whether a change row names or carries a Ready Score record: a text id that
+ * starts with a score key (`ready_score_7d:2026-12-01`), or a payload whose
+ * `metricKey` is one.
+ */
+function namesScore(row: SqlRow): boolean {
+  if (!METRIC_COLLECTIONS.has(String(row.collection))) return false;
+  const id = row.id;
+  if (typeof id === 'string' && isReadyScoreMetricKey(id.split(':', 1)[0])) return true;
+  const payload = parseJsonColumn(row.payload) as { metricKey?: unknown } | null;
+  return (
+    payload !== null && typeof payload === 'object' && isReadyScoreMetricKey(payload.metricKey)
+  );
 }
 
 /**
@@ -90,6 +109,7 @@ export function buildChangeDeliveries(input: ChangeEventsInput): NewDelivery[] {
         eventType: 'records.changed',
         body: envelope('records.changed', now, data),
         holdsRecords: endpoint.includeRecords && upserts.length > 0,
+        holdsScore: chunk.some(namesScore),
         // The whole dispatch range, not the chunk's: a configuration change
         // rewinds the cursor to the lowest `cursorFrom` of the deliveries it
         // cancels, and the range must then cover every collection again.
@@ -124,6 +144,7 @@ export function buildResyncDelivery(input: {
     eventType: 'data.resync_required',
     body: envelope('data.resync_required', input.now, { reason: input.reason }),
     holdsRecords: false,
+    holdsScore: false,
     cursorFrom: input.cursor,
     cursorTo: input.cursor,
     createdAt: input.now,
@@ -151,6 +172,7 @@ export function buildDataWipedDelivery(input: {
     eventType: 'data.wiped',
     body: envelope('data.wiped', input.now, { wipeId: input.wipeId }),
     holdsRecords: false,
+    holdsScore: false,
     cursorFrom: null,
     cursorTo: null,
     createdAt: input.now,
@@ -172,6 +194,7 @@ export function buildTestDelivery(input: {
     eventType: 'webhook.test',
     body: envelope('webhook.test', input.now, { endpointId: input.endpoint.id }),
     holdsRecords: false,
+    holdsScore: false,
     cursorFrom: null,
     cursorTo: null,
     createdAt: input.now,

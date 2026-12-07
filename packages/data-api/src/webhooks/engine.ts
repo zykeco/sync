@@ -11,6 +11,7 @@ import type {
   WebhookEndpoint,
   WebhookStore,
 } from './model.js';
+import { createSendGate, type SendGate } from './gate.js';
 import { webhookHeaders } from './signing.js';
 
 const SECOND = 1000;
@@ -46,15 +47,30 @@ export interface WebhookEngineDeps {
   store: WebhookStore;
   /** The owner's records store (the change feed is read from it). */
   openRecords: () => SqlClient | Promise<SqlClient>;
-  fetch?: typeof fetch;
+  /**
+   * The transport every attempt is sent with. For endpoints a user
+   * configures, it must enforce the target policy on the connection it
+   * actually opens (Zyke Cloud: resolve, refuse private addresses and connect
+   * to the checked address, so DNS cannot change in between).
+   * {@link validateTarget} alone cannot bind its answer to that connection.
+   * A self-hosted server that delivers into its own network passes `fetch`.
+   */
+  fetch: typeof fetch;
+  /**
+   * The owner's send gate, shared with the server's wipe purge and endpoint
+   * changes (see `createSendGate`). Keep one per owner for as long as the
+   * process runs; default: one of this engine's own (`engine.exclusive`).
+   */
+  gate?: SendGate;
   /** The clock (UTC ms); every time the engine writes comes from it. */
   now?: () => number;
   /** For the whole attempt, reading the response included. */
   timeoutMs?: number;
   rowsPerDispatch?: number;
   /**
-   * Checked right before every attempt; throw to refuse the target (the
-   * backend's SSRF guard). A refusal counts as a failed attempt.
+   * A pre-check before every attempt; throw to refuse the target. A refusal
+   * counts as a failed attempt and sends nothing. Not a substitute for a
+   * transport that enforces the policy on its connection (see {@link fetch}).
    */
   validateTarget?: (url: string) => void | Promise<void>;
   /**
@@ -124,7 +140,8 @@ async function readCapped(body: ReadableStream<Uint8Array> | null, max: number):
 export function createWebhookEngine(deps: WebhookEngineDeps) {
   const store = deps.store;
   const now = deps.now ?? Date.now;
-  const doFetch = deps.fetch ?? fetch;
+  const doFetch = deps.fetch;
+  const gate = deps.gate ?? createSendGate();
   const timeoutMs = deps.timeoutMs ?? DEFAULT_DELIVERY_TIMEOUT_MS;
   const rowsPerDispatch = deps.rowsPerDispatch ?? DEFAULT_ROWS_PER_DISPATCH;
   const newId = deps.newId ?? newDeliveryId;
@@ -250,16 +267,6 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
     error: string | null;
     excerpt: string | null;
   }> {
-    try {
-      await deps.validateTarget?.(endpoint.url);
-    } catch (err) {
-      return {
-        ok: false,
-        statusCode: null,
-        error: `target refused: ${err instanceof Error ? err.message : String(err)}`,
-        excerpt: null,
-      };
-    }
     const secrets = [endpoint.secret];
     if (
       endpoint.previousSecret &&
@@ -301,20 +308,33 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
     }
   }
 
+  type Checked =
+    | { ok: true; delivery: WebhookDelivery & { body: string }; endpoint: WebhookEndpoint }
+    | { ok: false; result: AttemptResult };
+
+  /** Whether the Ready Score is hidden now, read from the owner's profile. */
+  async function scoreHiddenNow(): Promise<boolean> {
+    return (await readSnapshot(await deps.openRecords(), [])).ctx.scoreHidden;
+  }
+
   /**
-   * One attempt of a pending delivery, now. Refuses (and cancels) a delivery
-   * built under another endpoint revision or store epoch, or whose body is
-   * gone; holds it without using an attempt while the endpoint is disabled or
-   * the server holds its events.
+   * Everything that decides whether a delivery may go out now, read fresh:
+   * cancels it for good when it can never be sent, holds it (no attempt used)
+   * while the endpoint is disabled or the server holds its events.
    */
-  async function attempt(deliveryId: string): Promise<AttemptResult> {
+  async function check(deliveryId: string): Promise<Checked> {
     const delivery = await store.getDelivery(deliveryId);
-    if (!delivery || delivery.status !== 'pending') return { outcome: 'skipped', delivery };
-    const endpoint = await store.getEndpoint(delivery.endpointId);
-    const refuse = async (reason: string): Promise<AttemptResult> => {
+    if (!delivery || delivery.status !== 'pending') {
+      return { ok: false, result: { outcome: 'skipped', delivery } };
+    }
+    const refuse = async (reason: string): Promise<Checked> => {
       await store.cancelDelivery(delivery.id, reason);
-      return { outcome: 'cancelled', reason, delivery: await store.getDelivery(delivery.id) };
+      return {
+        ok: false,
+        result: { outcome: 'cancelled', reason, delivery: await store.getDelivery(delivery.id) },
+      };
     };
+    const endpoint = await store.getEndpoint(delivery.endpointId);
     if (!endpoint) return refuse('endpoint_deleted');
     if (delivery.endpointRevision !== endpoint.configRevision) return refuse('revision_changed');
     if (delivery.body === null) return refuse('body_purged');
@@ -322,61 +342,94 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
       const cursor = await store.getCursor(endpoint.id);
       if (cursor?.epoch !== delivery.epoch) return refuse('epoch_changed');
     }
-    if (!endpoint.enabled || (await deps.hold?.())) return { outcome: 'held', delivery };
+    // A body built while the score was shown must not go out once it is hidden
+    // (the receiver gets `data.resync_required` instead).
+    if (delivery.holdsScore && (await scoreHiddenNow())) return refuse('visibility_changed');
+    if (!endpoint.enabled || (await deps.hold?.())) {
+      return { ok: false, result: { outcome: 'held', delivery } };
+    }
+    return { ok: true, delivery: { ...delivery, body: delivery.body }, endpoint };
+  }
 
-    const at = now();
-    const result = await send(endpoint, { ...delivery, body: delivery.body }, at);
-    const attempts = delivery.attempts + 1;
-    let record: AttemptRecord;
-    let disabled = false;
-    if (result.ok) {
-      record = {
-        delivery: {
-          status: 'succeeded',
-          attempts,
-          nextAttemptAt: null,
-          lastAttemptAt: at,
-          lastStatusCode: result.statusCode,
-          lastError: null,
-          responseExcerpt: result.excerpt,
-          deliveredAt: at,
-        },
-        endpoint: { lastSuccessAt: at, failingSince: null },
-      };
-    } else {
-      const delay = DELIVERY_SCHEDULE_MS[attempts];
-      const failingSince = endpoint.failingSince ?? at;
-      disabled = at - failingSince >= AUTO_DISABLE_AFTER_MS;
-      record = {
-        delivery: {
-          status: delay === undefined ? 'failed' : 'pending',
-          attempts,
-          nextAttemptAt: delay === undefined ? null : at + delay,
-          lastAttemptAt: at,
-          lastStatusCode: result.statusCode,
-          lastError: result.error,
-          responseExcerpt: result.excerpt,
-          deliveredAt: null,
-        },
-        endpoint: {
-          lastFailureAt: at,
-          failingSince,
-          ...(disabled ? { enabled: false, disabledReason: 'failing' } : {}),
-        },
-      };
-    }
-    await store.recordAttempt(delivery.id, record);
-    const updated = (await store.getDelivery(delivery.id)) ?? delivery;
-    if (disabled) {
-      const after = await store.getEndpoint(endpoint.id);
-      if (after) await deps.onEndpointDisabled?.(after);
-    }
-    const outcome = result.ok
-      ? 'succeeded'
-      : record.delivery.status === 'failed'
-        ? 'failed'
-        : 'retrying';
-    return { outcome, delivery: updated };
+  /**
+   * One attempt of a pending delivery, now, inside the owner's send gate: a
+   * wipe purge or an endpoint change waits for it, and it waits for them. The
+   * delivery is checked again after every asynchronous step before the body
+   * reaches the transport, so a change that committed meanwhile (through the
+   * gate or not) stops it.
+   */
+  function attempt(deliveryId: string): Promise<AttemptResult> {
+    return gate.shared(async () => {
+      const first = await check(deliveryId);
+      if (!first.ok) return first.result;
+
+      let refused: string | null = null;
+      try {
+        await deps.validateTarget?.(first.endpoint.url);
+      } catch (err) {
+        refused = `target refused: ${err instanceof Error ? err.message : String(err)}`;
+      }
+      const checked = await check(deliveryId);
+      if (!checked.ok) return checked.result;
+      const { delivery, endpoint } = checked;
+      if (endpoint.url !== first.endpoint.url) refused ??= 'target changed during the check';
+
+      const at = now();
+      const result = refused
+        ? { ok: false, statusCode: null, error: refused, excerpt: null }
+        : await send(endpoint, delivery, at);
+      const attempts = delivery.attempts + 1;
+      let record: AttemptRecord;
+      let disabled = false;
+      if (result.ok) {
+        record = {
+          delivery: {
+            status: 'succeeded',
+            attempts,
+            nextAttemptAt: null,
+            lastAttemptAt: at,
+            lastStatusCode: result.statusCode,
+            lastError: null,
+            responseExcerpt: result.excerpt,
+            deliveredAt: at,
+          },
+          endpoint: { lastSuccessAt: at, failingSince: null },
+        };
+      } else {
+        const delay = DELIVERY_SCHEDULE_MS[attempts];
+        const failingSince = endpoint.failingSince ?? at;
+        disabled = at - failingSince >= AUTO_DISABLE_AFTER_MS;
+        record = {
+          delivery: {
+            status: delay === undefined ? 'failed' : 'pending',
+            attempts,
+            nextAttemptAt: delay === undefined ? null : at + delay,
+            lastAttemptAt: at,
+            lastStatusCode: result.statusCode,
+            lastError: result.error,
+            responseExcerpt: result.excerpt,
+            deliveredAt: null,
+          },
+          endpoint: {
+            lastFailureAt: at,
+            failingSince,
+            ...(disabled ? { enabled: false, disabledReason: 'failing' } : {}),
+          },
+        };
+      }
+      await store.recordAttempt(delivery.id, record);
+      const updated = (await store.getDelivery(delivery.id)) ?? delivery;
+      if (disabled) {
+        const after = await store.getEndpoint(endpoint.id);
+        if (after) await deps.onEndpointDisabled?.(after);
+      }
+      const outcome = result.ok
+        ? 'succeeded'
+        : record.delivery.status === 'failed'
+          ? 'failed'
+          : 'retrying';
+      return { outcome, delivery: updated };
+    });
   }
 
   /**
@@ -386,6 +439,9 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
    * rest of the burst is held).
    */
   async function deliverDue(options: { limit?: number; concurrency?: number } = {}) {
+    // Held as a whole: selecting rows that cannot move would fill every batch.
+    // Disabled endpoints' rows are left out by `dueDeliveries` for the same reason.
+    if (await deps.hold?.()) return [];
     const due = await store.dueDeliveries(now(), options.limit ?? 100);
     const byEndpoint = new Map<string, WebhookDelivery[]>();
     for (const d of due) {
@@ -420,7 +476,13 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
     return running as Promise<{ dispatched: DispatchResult[]; attempted: AttemptResult[] }>;
   }
 
-  return { dispatch, deliverDue, attempt, tick };
+  /**
+   * Runs `fn` while no attempt of this owner is in flight or starts: the wipe
+   * purge and endpoint changes go through here (or through the shared gate).
+   */
+  const exclusive = <T>(fn: () => Promise<T>) => gate.exclusive(fn);
+
+  return { dispatch, deliverDue, attempt, tick, exclusive };
 }
 
 export type WebhookEngine = ReturnType<typeof createWebhookEngine>;

@@ -108,6 +108,12 @@ export interface NewDelivery {
   body: string;
   /** Whether the body holds records (health data): shown and retried only with `data:read`. */
   holdsRecords: boolean;
+  /**
+   * Whether the body names or holds a Ready Score record (built while the
+   * score was shown). Such a delivery is cancelled, never sent, once the
+   * score is hidden.
+   */
+  holdsScore: boolean;
   /** The change range of a `records.changed` delivery (`(cursorFrom, cursorTo]`). */
   cursorFrom: number | null;
   cursorTo: number | null;
@@ -182,7 +188,11 @@ export interface WebhookStore {
    * feed read and the commit from being overwritten.
    */
   commitDispatch(input: CommitDispatchInput): Promise<boolean>;
-  /** Pending deliveries due at `now`, oldest first. */
+  /**
+   * Pending deliveries due at `now`, oldest first, leaving out those of
+   * disabled endpoints: they cannot move, and selecting them would keep
+   * filling the batch ahead of healthy endpoints.
+   */
   dueDeliveries(now: number, limit: number): Promise<WebhookDelivery[]>;
   getDelivery(id: string): Promise<WebhookDelivery | null>;
   /**
@@ -190,17 +200,28 @@ export interface WebhookStore {
    * the delivery is still pending (a purge or a cancel in between wins).
    */
   recordAttempt(deliveryId: string, record: AttemptRecord): Promise<void>;
-  /** Cancels a pending delivery the engine refuses to send (another revision or epoch). */
+  /**
+   * Cancels a pending delivery the engine refuses to send (another revision,
+   * epoch or score visibility) and deletes its body and response excerpt: a
+   * cancelled delivery is never sent again, so nothing is kept to send.
+   */
   cancelDelivery(deliveryId: string, reason: string): Promise<void>;
   /**
    * The wipe purge (plan section 6.3), in one transaction: cancels every
    * pending delivery, deletes every body and response excerpt, resets every
-   * cursor to {@link WIPE_RESET_CURSOR} and inserts the given `data.wiped`
-   * deliveries (see `buildDataWipedDelivery`). Their ids derive from the
-   * wipe, so a purge that runs again (recovery) inserts none twice and leaves
-   * the ones it inserted before untouched: they carry no data.
+   * cursor to {@link WIPE_RESET_CURSOR}, inserts the given `data.wiped`
+   * deliveries (see `buildDataWipedDelivery`) and records `wipeId` as applied.
+   *
+   * Applying the same `wipeId` again is a no-op, however long ago it was
+   * applied: recovery may run a purge again after dispatch has resumed, and
+   * repeating its effects would cancel deliveries of the new epoch and replay
+   * changes already sent. The record of applied wipes is kept apart from the
+   * delivery rows, so retention cannot erase it.
+   *
+   * Run it through the owner's send gate (`engine.exclusive`), so it waits
+   * for an attempt in flight and none starts before it has committed.
    */
-  purgeForWipe(wiped: readonly NewDelivery[]): Promise<void>;
+  purgeForWipe(input: { wipeId: string; deliveries: readonly NewDelivery[] }): Promise<void>;
   /**
    * Retention: deletes the body and response excerpt of deliveries created
    * before `bodiesBefore`, and the rows created before `rowsBefore`. Pending

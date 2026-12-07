@@ -41,3 +41,4 @@ export type {
   WebhookEngineDeps,
 } from './webhooks/engine.js';
 export { createMemoryWebhookStore } from './webhooks/memory-store.js';
+export { createSendGate, type SendGate } from './webhooks/gate.js';

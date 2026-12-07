@@ -378,8 +378,9 @@ describe('webhook transitions', () => {
       await t.wipeRecords();
       const endpoint = (await t.memory.store.getEndpoint('ep1'))!;
       const wiped = buildDataWipedDelivery({ endpoint, wipeId: 'w1', now: t.now() })!;
-      await t.memory.store.purgeForWipe([wiped]);
-      await t.memory.store.purgeForWipe([wiped]); // recovery running twice
+      await t.engine.exclusive(() =>
+        t.memory.store.purgeForWipe({ wipeId: 'w1', deliveries: [wiped] }),
+      );
       const old = t.memory.deliveries().find((d) => d.id === queued!.id)!;
       assert.equal(old.status, 'cancelled');
       assert.equal(old.body, null);
@@ -398,6 +399,17 @@ describe('webhook transitions', () => {
         t.sent.find((s) => s.body.includes('data.wiped'))!.headers['webhook-id'],
         'wiped_ep1_w1',
       );
+
+      // Recovery replays the purge after dispatch has resumed: a no-op, so the
+      // new epoch's deliveries stand and nothing is sent again.
+      const before = t.memory.deliveries();
+      const cursor = await t.memory.store.getCursor('ep1');
+      await t.memory.store.purgeForWipe({ wipeId: 'w1', deliveries: [wiped] });
+      assert.deepEqual(t.memory.deliveries(), before);
+      assert.deepEqual(await t.memory.store.getCursor('ep1'), cursor);
+      const sentBefore = t.sent.length;
+      await t.engine.tick();
+      assert.equal(t.sent.length, sentBefore);
     } finally {
       t.close();
     }
@@ -689,6 +701,161 @@ describe('webhook attempts', () => {
       const [a, b] = await Promise.all([t.engine.tick(), t.engine.tick()]);
       assert.equal(a, b);
       assert.equal(t.sent.length, 1);
+    } finally {
+      t.close();
+    }
+  });
+});
+
+describe('webhook send safety', () => {
+  it('never sends a score body built while shown once the score is hidden', async () => {
+    const t = await setup({
+      endpoint: { includeRecords: true },
+      respond: () => new Response('', { status: 500 }),
+    });
+    try {
+      await t.push('daily_metrics', [
+        metric('ready_score', '2026-12-01', 70),
+        metric('rhr', '2026-12-01', 50),
+      ]);
+      await t.engine.tick(); // fails, waits for its retry
+      const [queued] = t.memory.deliveries();
+      assert.equal(queued!.holdsScore, true);
+      assert.equal(t.sent.length, 1);
+
+      t.setResponder(() => new Response('ok'));
+      await t.push('user_profile', [rec(1, { scoreDisplayMode: 'hide' })]);
+      t.advance(DELIVERY_SCHEDULE_MS[1]!);
+      // The retry is due before any dispatch has seen the new visibility.
+      const [result] = await t.engine.deliverDue();
+      assert.equal(result!.outcome, 'cancelled');
+      assert.equal(result!.outcome === 'cancelled' && result!.reason, 'visibility_changed');
+      const cancelled = t.memory.deliveries().find((d) => d.id === queued!.id)!;
+      assert.equal(cancelled.body, null);
+      assert.equal(t.sent.length, 1, 'not sent again');
+
+      await t.engine.tick();
+      assert.ok(!t.sent.slice(1).some((s) => s.body.includes('ready_score')));
+      assert.equal(
+        t.bodies().find((e) => e.type === 'data.resync_required')!.data.reason,
+        'visibility_changed',
+      );
+    } finally {
+      t.close();
+    }
+  });
+
+  it('checks again after the asynchronous target check, before the body reaches the transport', async () => {
+    let during: () => void | Promise<void> = () => undefined;
+    const t = await setup({ engine: { validateTarget: () => during() } });
+    try {
+      await t.push('activities', [rec('a1', { startedAtUtc: T0 })]);
+      await t.engine.dispatch();
+      const [d1] = t.memory.deliveries();
+      // A configuration change commits while the target is being checked.
+      during = () =>
+        t.memory.updateEndpoint('ep1', { configRevision: 2, url: 'https://other.example/' });
+      const r1 = await t.engine.attempt(d1!.id);
+      assert.equal(r1.outcome === 'cancelled' && r1.reason, 'revision_changed');
+
+      await t.push('activities', [rec('a2', { startedAtUtc: T0 })]);
+      await t.engine.dispatch();
+      const d2 = t.memory.deliveries().find((d) => d.status === 'pending')!;
+      assert.ok(d2);
+      // A wipe purge commits meanwhile, outside the gate.
+      during = async () => {
+        during = () => undefined;
+        await t.wipeRecords();
+        await t.memory.store.purgeForWipe({ wipeId: 'w2', deliveries: [] });
+      };
+      const r2 = await t.engine.attempt(d2.id);
+      // The purge cancelled it meanwhile: the recheck finds it no longer pending.
+      assert.equal(r2.outcome, 'skipped');
+      assert.equal(r2.delivery!.status, 'cancelled');
+      assert.equal(r2.delivery!.body, null);
+      assert.equal(t.sent.length, 0);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('lets a purge wait for the attempt in flight, and attempts wait for the purge', async () => {
+    let release: () => void = () => undefined;
+    const t = await setup({
+      respond: () =>
+        new Promise<Response>((resolve) => {
+          release = () => resolve(new Response('ok'));
+        }),
+    });
+    try {
+      await t.push('activities', [rec('a1', { startedAtUtc: T0 })]);
+      await t.engine.dispatch();
+      const order: string[] = [];
+      const record = t.memory.store.recordAttempt.bind(t.memory.store);
+      t.memory.store.recordAttempt = async (id, r) => {
+        await record(id, r);
+        order.push('recorded');
+      };
+      const sending = t.engine.deliverDue();
+      while (t.sent.length === 0) await new Promise((r) => setImmediate(r));
+      const purging = t.engine
+        .exclusive(async () => {
+          order.push('purge');
+          await t.memory.store.purgeForWipe({ wipeId: 'w3', deliveries: [] });
+        })
+        .then(() => order.push('purged'));
+      await t.push('activities', [rec('a2', { startedAtUtc: T0 })]);
+      await new Promise((r) => setImmediate(r));
+      assert.deepEqual(order, [], 'the purge waits for the request in flight');
+      release();
+      await Promise.all([sending, purging]);
+      assert.deepEqual(order, ['recorded', 'purge', 'purged']);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('does not let a disabled endpoint fill the due batch', async () => {
+    const t = await setup({ respond: () => new Response('', { status: 500 }) });
+    try {
+      await t.push('activities', [
+        rec('a1', { startedAtUtc: T0 }),
+        rec('a2', { startedAtUtc: T0 }),
+      ]);
+      await t.engine.dispatch();
+      await t.push('daily_metrics', [metric('rhr', '2026-12-01', 50)]);
+      await t.engine.dispatch();
+      t.memory.updateEndpoint('ep1', { enabled: false });
+      t.memory.addEndpoint(
+        {
+          ...(await t.memory.store.getEndpoint('ep1'))!,
+          id: 'ep2',
+          enabled: true,
+          url: 'https://two.example/',
+        },
+        { epoch: (await t.memory.store.getCursor('ep1'))!.epoch, seq: 0, scoreHidden: false },
+      );
+      await t.engine.dispatch();
+      t.setResponder(() => new Response('ok'));
+      // ep1's rows are the oldest due, but cannot move: ep2 is still served.
+      const results = await t.engine.deliverDue({ limit: 1 });
+      assert.equal(results.length, 1);
+      assert.equal(results[0]!.delivery!.endpointId, 'ep2');
+      assert.equal(results[0]!.outcome, 'succeeded');
+    } finally {
+      t.close();
+    }
+  });
+
+  it('holds everything without selecting rows while the server holds the owner', async () => {
+    let held = true;
+    const t = await setup({ engine: { hold: () => held } });
+    try {
+      await t.push('activities', [rec('a1', { startedAtUtc: T0 })]);
+      await t.engine.dispatch();
+      assert.deepEqual(await t.engine.deliverDue(), []);
+      held = false;
+      assert.equal((await t.engine.deliverDue())[0]!.outcome, 'succeeded');
     } finally {
       t.close();
     }

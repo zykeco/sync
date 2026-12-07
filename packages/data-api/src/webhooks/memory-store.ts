@@ -40,7 +40,7 @@ export function createMemoryWebhookStore() {
   const endpoints = new Map<string, WebhookEndpoint>();
   const cursors = new Map<string, EndpointCursor>();
   const deliveries = new Map<string, WebhookDelivery>();
-  const cancelReasons = new Map<string, string>();
+  const appliedWipes = new Set<string>();
 
   const store: WebhookStore = {
     async listEndpoints() {
@@ -66,7 +66,13 @@ export function createMemoryWebhookStore() {
     },
     async dueDeliveries(now, limit) {
       return [...deliveries.values()]
-        .filter((d) => d.status === 'pending' && d.nextAttemptAt !== null && d.nextAttemptAt <= now)
+        .filter(
+          (d) =>
+            d.status === 'pending' &&
+            d.nextAttemptAt !== null &&
+            d.nextAttemptAt <= now &&
+            endpoints.get(d.endpointId)?.enabled !== false,
+        )
         .sort((a, b) => a.nextAttemptAt! - b.nextAttemptAt! || a.createdAt - b.createdAt)
         .slice(0, limit)
         .map(clone);
@@ -88,12 +94,13 @@ export function createMemoryWebhookStore() {
       d.status = 'cancelled';
       d.nextAttemptAt = null;
       d.lastError = `cancelled: ${reason}`;
-      cancelReasons.set(deliveryId, reason);
+      d.body = null;
+      d.responseExcerpt = null;
     },
-    async purgeForWipe(wiped) {
-      const keep = new Set(wiped.map((d) => d.id));
+    async purgeForWipe({ wipeId, deliveries: wiped }) {
+      if (appliedWipes.has(wipeId)) return;
+      appliedWipes.add(wipeId);
       for (const d of deliveries.values()) {
-        if (keep.has(d.id)) continue;
         if (d.status === 'pending') {
           d.status = 'cancelled';
           d.nextAttemptAt = null;
