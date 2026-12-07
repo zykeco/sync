@@ -10,7 +10,7 @@ import type { ReadContext } from './context.js';
 import type { ListParams, ListResourceDef } from './list.js';
 import { canonicalMetricKey, metricKeyAliases } from './metric-keys.js';
 import { inferValueType } from './metric-types.js';
-import { finiteOrNull, flag, jsonText, mapKeys } from './normalize.js';
+import { assessmentAnchors, finiteOrNull, flag, jsonText, mapKeys } from './normalize.js';
 import { flatten, type RecordRow } from './records.js';
 import { formatHmsFromSeconds } from './transforms.js';
 
@@ -46,10 +46,10 @@ export function assessmentSnapshotRow(r: RecordRow): Record<string, unknown> {
   return row;
 }
 
-/** An Assessment metric: `anchors` as an object, also when the app sent it as text. */
+/** An Assessment metric: `anchors` as an object, also when the app sent it as text, or null. */
 export function assessmentMetricRow(r: RecordRow): Record<string, unknown> {
   const row = flatten(r);
-  mapKeys(row, ['anchors'], jsonText);
+  mapKeys(row, ['anchors'], assessmentAnchors);
   return row;
 }
 

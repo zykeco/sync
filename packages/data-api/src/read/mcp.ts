@@ -21,7 +21,7 @@ import {
 import { readInContext, type ReadContext } from './context.js';
 import { METRIC_KEY_COLLECTIONS, metricKeyAliases, withCanonicalMetricKey } from './metric-keys.js';
 import { inferValueType } from './metric-types.js';
-import { finiteOrNull, flag, jsonText } from './normalize.js';
+import { assessmentAnchors, finiteOrNull, flag } from './normalize.js';
 import { hiddenScoreFilter } from './preferences.js';
 import { loadUserPreferences } from './profile.js';
 import { RECORD_COLUMNS, recordOf, type RecordRow } from './records.js';
@@ -609,7 +609,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
       const byWeek = new Map<string, McpRow[]>();
       for (const r of (results[1] ?? []).map(recordOf)) {
         const row = lift(r);
-        if (Object.hasOwn(row, 'anchors')) row.anchors = jsonText(row.anchors);
+        if (Object.hasOwn(row, 'anchors')) row.anchors = assessmentAnchors(row.anchors);
         const key = String(row.weekStartIsoDate);
         const list = byWeek.get(key);
         if (list) list.push(row);

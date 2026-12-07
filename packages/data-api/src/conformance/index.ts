@@ -536,6 +536,36 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
     );
 
     it(
+      'answers Assessment anchors as an object or null, never as text, a scalar or an array',
+      withSession(async (s) => {
+        const weekStartIsoDate = '2026-12-07';
+        const anchors = { mLow: 5, zLow: 7, pLow: 8, extra: 'kept' };
+        const cases: [metricKey: string, anchors: unknown, expected: unknown][] = [
+          ['object', anchors, anchors],
+          ['text', JSON.stringify(anchors), anchors],
+          ['malformed', '{"mLow": 5,', null],
+          ['scalar_text', '42', null],
+          ['array_text', '[1,2]', null],
+          ['number', 42, null],
+          ['array', [1, 2], null],
+        ];
+        await s.h.push(
+          'assessment_metrics',
+          cases.map(([metricKey, a]) =>
+            rec(`${metricKey}:${weekStartIsoDate}`, { weekStartIsoDate, metricKey, anchors: a }),
+          ),
+        );
+        const body = await s.json('/v1/data/assessment-metrics');
+        const byKey = new Map(
+          (body.data as Record<string, unknown>[]).map((m) => [m.metricKey, m.anchors]),
+        );
+        for (const [metricKey, , expected] of cases) {
+          assert.deepEqual(byKey.get(metricKey), expected, metricKey);
+        }
+      }),
+    );
+
+    it(
       'answers profile, preferences and collection counts',
       withSession(async (s) => {
         assert.equal((await s.json('/v1/data/profile')).data, null);

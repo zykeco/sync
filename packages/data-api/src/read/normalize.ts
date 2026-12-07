@@ -15,6 +15,18 @@ export function jsonText(value: unknown): unknown {
   }
 }
 
+/**
+ * An Assessment metric's `anchors`: the object as sent, also when the app sent
+ * it as JSON text; null for anything else (malformed text, a scalar, an array),
+ * so a row always carries the object-or-null the schema documents.
+ */
+export function assessmentAnchors(value: unknown): Record<string, unknown> | null {
+  const parsed = typeof value === 'string' ? jsonText(value) : value;
+  return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
+}
+
 /** A 0/1 (or boolean) flag as a boolean; null when absent or not a flag. */
 export function flag(value: unknown): boolean | null {
   if (value === true || value === 1) return true;

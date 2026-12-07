@@ -539,6 +539,49 @@ describe('createMcpReader', () => {
     }
   });
 
+  it('presents Assessment anchors as an object or null, never as text, a scalar or an array', async () => {
+    const s = await createTestStore();
+    try {
+      const week = '2026-12-07';
+      const computedAtUtc = stamp(week);
+      const anchors = { mLow: 78, zLow: 64, pLow: 52, extra: 'kept' };
+      const cases: [key: string, anchors: unknown, expected: unknown][] = [
+        ['a_object', anchors, anchors],
+        ['b_text', JSON.stringify(anchors), anchors],
+        ['c_malformed', '{"mLow": 78,', null],
+        ['d_scalar_text', '42', null],
+        ['e_array_text', '[1,2]', null],
+        ['f_string_text', '"anchors"', null],
+        ['g_number', 42, null],
+        ['h_array', [1, 2], null],
+        ['i_null', null, null],
+      ];
+      await put(s, 'assessment_snapshots', [
+        rec(week, { weekStartIsoDate: week, computedAtUtc, score: 1 }),
+      ]);
+      await put(
+        s,
+        'assessment_metrics',
+        cases.map(([metricKey, a]) =>
+          rec(`${metricKey}:${week}`, {
+            weekStartIsoDate: week,
+            computedAtUtc,
+            metricKey,
+            anchors: a,
+          }),
+        ),
+      );
+      const [row] = (await createMcpReader(s.client).listAssessments({})).result.rows;
+      const metrics = row!.metrics as Record<string, unknown>[];
+      assert.deepEqual(
+        metrics.map((m) => [m.metricKey, m.anchors]),
+        cases.map(([metricKey, , expected]) => [metricKey, expected]),
+      );
+    } finally {
+      s.close();
+    }
+  });
+
   it('caps the Assessment page at 200 and defaults to 26', async () => {
     const s = await createTestStore();
     try {
