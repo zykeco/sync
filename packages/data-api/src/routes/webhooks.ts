@@ -253,8 +253,13 @@ export function endpointView(e: WebhookEndpoint) {
   };
 }
 
-/** A delivery as the API shows it; the body and excerpt only when `withBody`. */
-export function deliveryView(d: WebhookDelivery, withBody: boolean) {
+/**
+ * A delivery as the API shows it. The body and the response excerpt only when
+ * `bodies` (the caller has `data:read`), and never for a delivery that names
+ * the Ready Score while it is hidden (`scoreHidden`, read in the gate).
+ */
+export function deliveryView(d: WebhookDelivery, show: { bodies: boolean; scoreHidden: boolean }) {
+  const withBody = show.bodies && !(d.holdsScore && show.scoreHidden);
   let body: unknown = null;
   if (withBody && d.body !== null) {
     try {
@@ -499,7 +504,9 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
       const result = await owner.engine.attempt(delivery.id);
       const after = result.delivery ?? (await owner.store.getDelivery(delivery.id));
       if (!after) throw notFound('no such webhook endpoint');
-      return c.json({ data: deliveryView(after, await showBodies(c, principal)) }, 200, NO_STORE);
+      // A test names no score: nothing to hide.
+      const show = { bodies: await showBodies(c, principal), scoreHidden: false };
+      return c.json({ data: deliveryView(after, show) }, 200, NO_STORE);
     },
 
     'get /v1/webhooks/:id/deliveries': async ({ c, principal, owner, query }) => {
@@ -509,14 +516,24 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
         throw badRequest(`limit must be 1 to ${MAX_LIMIT}`, { parameter: 'limit' });
       }
       const cursor = query.cursor as string | undefined;
-      const page = await owner.store.listDeliveries(endpoint.id, {
-        limit,
-        after: cursor === undefined ? null : decodePosition(cursor),
+      const after = cursor === undefined ? null : decodePosition(cursor);
+      const bodies = await showBodies(c, principal);
+      // The page and the score visibility from one view: a change that hides
+      // the score commits in the exclusive section, never in between.
+      const { page, views } = await owner.engine.shared(async () => {
+        const page = await owner.store.listDeliveries(endpoint.id, { limit, after });
+        const scoreHidden =
+          bodies && page.deliveries.some((d) => d.holdsScore)
+            ? await owner.engine.scoreHidden()
+            : false;
+        return {
+          page,
+          views: page.deliveries.map((d) => deliveryView(d, { bodies, scoreHidden })),
+        };
       });
-      const withBody = await showBodies(c, principal);
       return c.json(
         {
-          data: page.deliveries.map((d) => deliveryView(d, withBody)),
+          data: views,
           nextCursor: page.next ? encodePosition(page.next) : null,
         },
         200,
@@ -533,7 +550,8 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
       if (found.holdsRecords && !hasDataRead(principal)) {
         throw insufficient('retrying a delivery that holds records needs data:read as well');
       }
-      await owner.engine.exclusive(async () => {
+      const bodies = await showBodies(c, principal);
+      const view = await owner.engine.exclusive(async () => {
         const endpoint = await endpointOr404(owner, id);
         const d = await owner.store.getDelivery(deliveryId);
         if (!d) throw notFound('no such delivery');
@@ -555,9 +573,13 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
           now: now(),
         });
         if (!requeued) throw deliveryExpired('the delivery can no longer be sent');
+        // Read in the gate: nothing can delete or change it before the answer.
+        const after = await owner.store.getDelivery(d.id);
+        if (!after) throw notFound('no such delivery');
+        // A score delivery got here only while the score is shown.
+        return deliveryView(after, { bodies, scoreHidden: false });
       });
-      const after = (await owner.store.getDelivery(deliveryId))!;
-      return c.json({ data: deliveryView(after, await showBodies(c, principal)) }, 202, NO_STORE);
+      return c.json({ data: view }, 202, NO_STORE);
     },
   };
 

@@ -73,7 +73,7 @@ export function createMemoryWebhookStore() {
             d.status === 'pending' &&
             d.nextAttemptAt !== null &&
             d.nextAttemptAt <= now &&
-            endpoints.get(d.endpointId)?.enabled !== false,
+            (d.eventType === 'webhook.test' || endpoints.get(d.endpointId)?.enabled !== false),
         )
         .sort((a, b) => a.nextAttemptAt! - b.nextAttemptAt! || a.createdAt - b.createdAt)
         .slice(0, limit)

@@ -1128,6 +1128,29 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
     );
 
     it(
+      'stops showing a logged body that names the Ready Score once the score is hidden',
+      withWebhooks(async (s) => {
+        const w = s.h.webhooks!;
+        const full = (await s.h.token(['data:read', 'webhooks:read', 'webhooks:write']))!;
+        const { id } = await endpoint(s, { url: 'https://a.example/hook', includeRecords: true });
+        await s.h.push('daily_metrics', [metric('ready_score', '2026-12-01', 70)]);
+        await w.tick();
+        const path = `/v1/webhooks/${id}/deliveries`;
+        type Log = { data: { id: string; body: unknown; responseExcerpt: unknown }[] };
+        const shown = (await (await call(s, 'GET', path, full)).json()) as Log;
+        const scored = shown.data.find((d) => JSON.stringify(d.body).includes('ready_score'));
+        assert.ok(scored, 'the body names the score while it is shown');
+
+        await s.h.push('user_profile', [HIDE_PROFILE]);
+        const hidden = (await (await call(s, 'GET', path, full)).json()) as Log;
+        const after = hidden.data.find((d) => d.id === scored.id)!;
+        assert.equal(after.body, null);
+        assert.equal(after.responseExcerpt, null);
+        assert.ok(!JSON.stringify(hidden).includes('ready_score'));
+      }),
+    );
+
+    it(
       'never retries a body naming the Ready Score once the score is hidden',
       withWebhooks(async (s) => {
         const w = s.h.webhooks!;

@@ -141,15 +141,15 @@ app.route(
 );
 ```
 
-| Endpoint                                               | Scope            |                                                      |
-| ------------------------------------------------------ | ---------------- | ---------------------------------------------------- |
-| `GET /v1/webhooks`, `GET /v1/webhooks/{id}`            | `webhooks:read`  | never a secret                                       |
-| `POST /v1/webhooks`                                    | `webhooks:write` | answers the secret once                              |
-| `PATCH`, `DELETE /v1/webhooks/{id}`                    | `webhooks:write` |                                                      |
-| `POST /v1/webhooks/{id}/rotate-secret`                 | `webhooks:write` | both signatures for 24 hours                         |
-| `POST /v1/webhooks/{id}/test`                          | `webhooks:write` | one attempt, also to a disabled endpoint             |
-| `GET /v1/webhooks/{id}/deliveries`                     | `webhooks:read`  | bodies and excerpts only with `data:read`            |
-| `POST /v1/webhooks/{id}/deliveries/{deliveryId}/retry` | `webhooks:write` | `410 delivery_expired` once it can no longer be sent |
+| Endpoint                                               | Scope            |                                                                             |
+| ------------------------------------------------------ | ---------------- | --------------------------------------------------------------------------- |
+| `GET /v1/webhooks`, `GET /v1/webhooks/{id}`            | `webhooks:read`  | never a secret                                                              |
+| `POST /v1/webhooks`                                    | `webhooks:write` | answers the secret once                                                     |
+| `PATCH`, `DELETE /v1/webhooks/{id}`                    | `webhooks:write` |                                                                             |
+| `POST /v1/webhooks/{id}/rotate-secret`                 | `webhooks:write` | both signatures for 24 hours                                                |
+| `POST /v1/webhooks/{id}/test`                          | `webhooks:write` | one attempt, also to a disabled endpoint (its retry too)                    |
+| `GET /v1/webhooks/{id}/deliveries`                     | `webhooks:read`  | bodies and excerpts only with `data:read`, none naming a hidden Ready Score |
+| `POST /v1/webhooks/{id}/deliveries/{deliveryId}/retry` | `webhooks:write` | `410 delivery_expired` once it can no longer be sent                        |
 
 - **Health data needs `data:read` too**: creating an endpoint with `includeRecords`, changing the URL,
   collections, events or `includeRecords` of one, or re-enabling it, and retrying a delivery whose

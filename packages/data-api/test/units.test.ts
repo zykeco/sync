@@ -214,6 +214,15 @@ describe('OpenAPI document', () => {
       );
     }
     assert.deepEqual(Object.keys(doc.webhooks ?? {}).sort(), [...WEBHOOK_EVENT_TYPES].sort());
+    for (const event of Object.values(doc.webhooks ?? {})) {
+      const post = (event as { post: { security: unknown[]; parameters: { name: string }[] } })
+        .post;
+      assert.deepEqual(post.security, [], 'signed, not a bearer token');
+      assert.deepEqual(
+        post.parameters.map((p) => p.name),
+        ['webhook-id', 'webhook-timestamp', 'webhook-signature'],
+      );
+    }
     assert.equal(doc.servers[0]!.url, 'https://sync.example');
     assert.ok(Object.keys(doc.paths).every((p) => !p.includes(':')));
     // Serializable: TypeBox's symbol keys are gone, no undefined left behind.

@@ -1186,6 +1186,88 @@ describe('webhook endpoint changes', () => {
 });
 
 describe('webhook routes', () => {
+  it('keeps a data.wiped an endpoint change moved while an attempt was preparing', async () => {
+    const t = await setup({ respond: () => new Response('', { status: 500 }) });
+    try {
+      const endpoint = (await t.memory.store.getEndpoint('ep1'))!;
+      const wiped = buildDataWipedDelivery({ endpoint, wipeId: 'w1', now: t.now() })!;
+      await t.engine.exclusive(() =>
+        t.memory.store.purgeForWipe({ wipeId: 'w1', deliveries: [wiped] }),
+      );
+      // The preflight reads the delivery (revision 1), then a URL change
+      // commits and moves it to revision 2, then the preflight reads the
+      // endpoint (revision 2): a mixed view.
+      const getEndpoint = t.memory.store.getEndpoint.bind(t.memory.store);
+      let changeOnce = true;
+      t.memory.store.getEndpoint = async (id) => {
+        if (changeOnce) {
+          changeOnce = false;
+          await t.engine.exclusive(async () => {
+            const current = (await getEndpoint(id))!;
+            const { next } = applyEndpointPatch(current, { url: 'https://new.example/' }, t.now());
+            assert.ok(await t.memory.management.replaceEndpoint(next, current.configRevision));
+          });
+        }
+        return getEndpoint(id);
+      };
+      const result = await t.engine.attempt(wiped.id);
+      assert.equal(result.outcome, 'held');
+      const kept = (await t.memory.store.getDelivery(wiped.id))!;
+      assert.equal(kept.status, 'pending');
+      assert.equal(kept.endpointRevision, 2);
+
+      t.setResponder(() => new Response('ok'));
+      await t.engine.deliverDue();
+      assert.equal(t.sent.length, 1);
+      assert.equal(t.sent[0]!.url, 'https://new.example/');
+      assert.equal(t.bodies()[0]!.type, 'data.wiped');
+    } finally {
+      t.close();
+    }
+  });
+
+  it('retries a failed test of a disabled endpoint', async () => {
+    const t = await setup({
+      endpoint: { enabled: false, disabledReason: 'failing' },
+      respond: () => new Response('', { status: 503 }),
+    });
+    try {
+      const app = new Hono();
+      app.route(
+        '/',
+        createWebhookRoutes({
+          authorize: () => ({ scopes: ['webhooks:write', 'webhooks:read'] as Scope[] }),
+          open: () => ({
+            store: t.memory.store,
+            engine: t.engine,
+            management: t.memory.management,
+          }),
+          now: t.now,
+        }),
+      );
+      const tested = (await (
+        await app.request('/v1/webhooks/ep1/test', { method: 'POST' })
+      ).json()) as {
+        data: { id: string; status: string };
+      };
+      assert.equal(tested.data.status, 'failed');
+      t.setResponder(() => new Response('ok'));
+      const retry = await app.request(`/v1/webhooks/ep1/deliveries/${tested.data.id}/retry`, {
+        method: 'POST',
+      });
+      assert.equal(retry.status, 202);
+      await t.engine.tick();
+      assert.equal(t.sent.length, 2);
+      assert.equal((await t.memory.store.getDelivery(tested.data.id))!.status, 'succeeded');
+      // A normal delivery of the disabled endpoint still waits.
+      await t.push('activities', [rec('a1', { startedAtUtc: T0 })]);
+      await t.engine.tick();
+      assert.equal(t.sent.length, 2);
+    } finally {
+      t.close();
+    }
+  });
+
   it('never sends one delivery twice when a test and a tick attempt at once', async () => {
     let notified = 0;
     const t = await setup({

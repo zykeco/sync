@@ -321,7 +321,8 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
 
   type Checked =
     | { ok: true; delivery: WebhookDelivery & { body: string }; endpoint: WebhookEndpoint }
-    | { ok: false; result: AttemptResult };
+    /** `refused`: it would be cancelled (a preflight only reports it, see {@link check}). */
+    | { ok: false; result: AttemptResult; refused?: true };
 
   /** Whether the Ready Score is hidden now, read from the owner's profile. */
   async function scoreHiddenNow(): Promise<boolean> {
@@ -329,17 +330,24 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
   }
 
   /**
-   * Whether a delivery may go out now, read fresh: cancels it for good when
+   * Whether a delivery may go out now, read fresh: refuses it for good when
    * it can never be sent, holds it while the endpoint is disabled or the
    * server holds the owner. The score visibility is read last, after every
    * other await, so the answer is the one the send goes out under.
+   *
+   * Only the final check, inside the send gate, cancels a refused delivery
+   * (`final`). The preflight outside the gate only reports it: its reads may
+   * straddle an endpoint change (the delivery read before the change moved it
+   * to the new revision, the endpoint after), and cancelling on such a mixed
+   * view would destroy a `data.wiped` the change just kept.
    */
-  async function check(deliveryId: string): Promise<Checked> {
+  async function check(deliveryId: string, final: boolean): Promise<Checked> {
     const delivery = await store.getDelivery(deliveryId);
     if (!delivery || delivery.status !== 'pending') {
       return { ok: false, result: { outcome: 'skipped', delivery } };
     }
     const refuse = async (reason: string): Promise<Checked> => {
+      if (!final) return { ok: false, result: { outcome: 'held', delivery }, refused: true };
       await store.cancelDelivery(delivery.id, reason);
       return {
         ok: false,
@@ -447,19 +455,22 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
    * `onEndpointDisabled` runs after the gate is released, bounded too.
    */
   async function attemptNow(deliveryId: string): Promise<AttemptResult> {
-    const first = await check(deliveryId);
-    if (!first.ok) return first.result;
-    const validated = first.endpoint.url;
-    const refusedTarget = deps.validateTarget
-      ? await withDeadline(() => deps.validateTarget!(validated), 'target refused')
-      : null;
+    const first = await check(deliveryId, false);
+    // A refusal is decided again, and acted on, under the gate.
+    if (!first.ok && !first.refused) return first.result;
+    const validated = first.ok ? first.endpoint.url : null;
+    const refusedTarget =
+      validated !== null && deps.validateTarget
+        ? await withDeadline(() => deps.validateTarget!(validated), 'target refused')
+        : null;
 
     let disabledEndpoint: string | null = null;
     const result = await gate.shared(async (): Promise<AttemptResult> => {
-      const checked = await check(deliveryId);
+      const checked = await check(deliveryId, true);
       if (!checked.ok) return checked.result;
       const { delivery, endpoint } = checked;
-      // The target was checked for another URL: never send there unchecked.
+      // The target was checked for another URL, or not at all (the preflight
+      // saw a change half done): never send unchecked; the next tick sends it.
       if (endpoint.url !== validated) return { outcome: 'held', delivery };
 
       const at = now();
@@ -586,6 +597,12 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
     attempt,
     tick,
     exclusive,
+    /**
+     * Runs `fn` in the gate's shared section: no wipe purge, endpoint change
+     * or score visibility change commits meanwhile (a route reading the
+     * delivery log decides what to show from one consistent view).
+     */
+    shared: <T>(fn: () => Promise<T>) => gate.shared(fn),
     /** Whether the Ready Score is hidden now (a manual retry checks it). */
     scoreHidden: scoreHiddenNow,
     headCursor,

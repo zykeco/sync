@@ -206,7 +206,9 @@ export interface WebhookStore {
   /**
    * Pending deliveries due at `now`, oldest first, leaving out those of
    * disabled endpoints: they cannot move, and selecting them would keep
-   * filling the batch ahead of healthy endpoints.
+   * filling the batch ahead of healthy endpoints. `webhook.test` deliveries
+   * are the exception: a test (and its manual retry) also goes to a disabled
+   * endpoint, to check it before re-enabling.
    */
   dueDeliveries(now: number, limit: number): Promise<WebhookDelivery[]>;
   getDelivery(id: string): Promise<WebhookDelivery | null>;

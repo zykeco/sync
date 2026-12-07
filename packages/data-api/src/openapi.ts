@@ -154,6 +154,32 @@ function operationId(method: OperationDoc['method'], path: string): string {
     .replace(/_(\w)/g, (_, ch: string) => ch.toUpperCase());
 }
 
+/** The Standard Webhooks headers every event is sent with. */
+const SIGNATURE_HEADERS = [
+  {
+    name: 'webhook-id',
+    in: 'header',
+    required: true,
+    description: 'The delivery id; a retry sends the same one, so deduplicate on it',
+    schema: { type: 'string' },
+  },
+  {
+    name: 'webhook-timestamp',
+    in: 'header',
+    required: true,
+    description: 'When this attempt was signed (UTC seconds); refuse one older than 5 minutes',
+    schema: { type: 'string', pattern: '^\\d+$' },
+  },
+  {
+    name: 'webhook-signature',
+    in: 'header',
+    required: true,
+    description:
+      'Space separated `v1,<base64 HMAC-SHA256(secret, "{webhook-id}.{webhook-timestamp}.{body}")>`; two while a rotated secret is still valid',
+    schema: { type: 'string' },
+  },
+];
+
 const toOpenApiPath = (path: string) => path.replace(/:([A-Za-z]+)/g, '{$1}');
 
 /** `/v1/openapi.json`: identical on both servers but for the server URL. */
@@ -190,6 +216,9 @@ export function buildOpenApiDocument(options: {
           {
             post: {
               summary: type,
+              // Signed, not authorized with a bearer token.
+              security: [],
+              parameters: SIGNATURE_HEADERS,
               description:
                 'Sent to your endpoint with the Standard Webhooks headers `webhook-id`, `webhook-timestamp` and `webhook-signature`. Answer 2xx within 10 s.',
               requestBody: {
