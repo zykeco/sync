@@ -123,7 +123,11 @@ export interface McpAssessmentArgs {
   from?: string | undefined;
   /** Last `weekStartIsoDate` (ISO date, inclusive). */
   to?: string | undefined;
-  /** Nest the per-metric rows under each snapshot (default true). */
+  /**
+   * Nest the per-metric rows under each snapshot (default true): only rows
+   * whose `computedAtUtc` equals the snapshot's, so an update still in flight
+   * never pairs a new score with the previous inputs.
+   */
   includeMetrics?: boolean | undefined;
   /** Snapshots, newest first (default 26, at most 200). */
   limit?: number | undefined;
@@ -614,7 +618,17 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
       const rows = (results[0] ?? []).map(recordOf).map((r) => {
         const row = lift(r);
         if (Object.hasOwn(row, 'calibrating')) row.calibrating = flag(row.calibrating);
-        if (includeMetrics) row.metrics = byWeek.get(String(row.weekStartIsoDate)) ?? [];
+        if (includeMetrics) {
+          // Snapshots and metrics sync separately, so a recompute of a week can
+          // land its snapshot before its metrics. A row is shown only with the
+          // computation it came from: the same `computedAtUtc`, present on both.
+          const computedAt = finiteOrNull(row.computedAtUtc);
+          const week = byWeek.get(String(row.weekStartIsoDate)) ?? [];
+          row.metrics =
+            computedAt === null
+              ? []
+              : week.filter((m) => finiteOrNull(m.computedAtUtc) === computedAt);
+        }
         return row;
       });
       return mcpRead({ rows }, ctx);

@@ -13,13 +13,16 @@ import { callMcp, obtainToken, startTestApp, type TestContext } from '../helpers
 const WEEKS = ['2026-11-23', '2026-11-30', '2026-12-07'];
 const ANCHORS = { mLow: 78, zLow: 64, pLow: 52, pHigh: null, zHigh: null, mHigh: null };
 
+/** When a week was computed: Monday 03:00 UTC. */
+const stamp = (week: string) => Date.parse(`${week}T03:00:00Z`);
+
 const snapshot = (week: string, i: number) => ({
   id: week,
   updatedAt: 1000 + i,
   payloadVersion: 1,
   payload: {
     weekStartIsoDate: week,
-    computedAtUtc: Date.parse(`${week}T03:00:00Z`),
+    computedAtUtc: stamp(week),
     algoVersion: 1,
     referenceVersion: '2026-12-draft',
     daysOfData: 100 + 7 * i,
@@ -43,6 +46,7 @@ const metric = (metricKey: string, week: string, i: number) => ({
   payload: {
     weekStartIsoDate: week,
     metricKey,
+    computedAtUtc: stamp(week),
     domain: metricKey === 'rhr' ? 'fitness' : 'activity',
     direction: metricKey === 'rhr' ? 'lower' : 'higher',
     rawLong: 55,
@@ -160,6 +164,51 @@ describe('Assessment collections over sync, MCP and REST', () => {
       const body = await call(args);
       assert.equal((body.error as { code: number }).code, -32602, JSON.stringify(args));
     }
+  });
+
+  it('never pairs a recomputed snapshot with the metrics of the earlier run', async () => {
+    const week = '2026-12-07';
+    const rerun = stamp(week) + 3_600_000;
+    // The recompute's snapshot syncs; its metrics are interrupted before they do.
+    const fresh = snapshot(week, 2);
+    await push(ctx, 'assessment_snapshots', [
+      {
+        ...fresh,
+        updatedAt: 5000,
+        payload: { ...fresh.payload, computedAtUtc: rerun, score: 3.1 },
+      },
+    ]);
+    const interrupted = (await tool({ from: week })).structuredContent!.rows;
+    assert.equal(interrupted[0]!.score, 3.1);
+    assert.deepEqual(interrupted[0]!.metrics, []);
+    // REST still answers the stored rows, stamped with the earlier run.
+    const raw = await rest(ctx, `/v1/data/assessment-metrics?from=${week}`);
+    assert.deepEqual(
+      raw.map((r) => r.computedAtUtc),
+      [stamp(week), stamp(week)],
+    );
+
+    // Half of the metrics arrive: only those are nested.
+    const rhr = metric('rhr', week, 2);
+    await push(ctx, 'assessment_metrics', [
+      { ...rhr, updatedAt: 5000, payload: { ...rhr.payload, computedAtUtc: rerun } },
+    ]);
+    const partial = (await tool({ from: week })).structuredContent!.rows;
+    assert.deepEqual(
+      (partial[0]!.metrics as Record<string, unknown>[]).map((m) => m.metricKey),
+      ['rhr'],
+    );
+
+    // The rest arrive and the week is whole again.
+    const steps = metric('steps', week, 2);
+    await push(ctx, 'assessment_metrics', [
+      { ...steps, updatedAt: 5000, payload: { ...steps.payload, computedAtUtc: rerun } },
+    ]);
+    const whole = (await tool({ from: week })).structuredContent!.rows;
+    assert.deepEqual(
+      (whole[0]!.metrics as Record<string, unknown>[]).map((m) => m.metricKey),
+      ['rhr', 'steps'],
+    );
   });
 
   it('serves both collections on the REST data API', async () => {

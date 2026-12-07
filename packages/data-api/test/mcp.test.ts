@@ -432,6 +432,9 @@ describe('createMcpReader', () => {
     assert.match(view.instructions, /never the 0-100 value/);
   });
 
+  /** The computation stamp of a week: Monday 03:00 UTC. */
+  const stamp = (week: string) => Date.parse(`${week}T03:00:00Z`);
+
   it('lists Assessment snapshots newest first with their metrics nested', async () => {
     const s = await createTestStore();
     try {
@@ -440,7 +443,12 @@ describe('createMcpReader', () => {
         s,
         'assessment_snapshots',
         weeks.map((w, i) =>
-          rec(w, { weekStartIsoDate: w, score: 1 + i / 10, calibrating: i === 0 ? 1 : 0 }),
+          rec(w, {
+            weekStartIsoDate: w,
+            computedAtUtc: stamp(w),
+            score: 1 + i / 10,
+            calibrating: i === 0 ? 1 : 0,
+          }),
         ),
       );
       const anchors = { mLow: 78, zLow: 64, pLow: 52, pHigh: null, zHigh: null, mHigh: null };
@@ -448,9 +456,15 @@ describe('createMcpReader', () => {
         s,
         'assessment_metrics',
         weeks.flatMap((w) => [
-          rec(`steps:${w}`, { weekStartIsoDate: w, metricKey: 'steps', ratingLong: 1 }),
+          rec(`steps:${w}`, {
+            weekStartIsoDate: w,
+            computedAtUtc: stamp(w),
+            metricKey: 'steps',
+            ratingLong: 1,
+          }),
           rec(`rhr:${w}`, {
             weekStartIsoDate: w,
+            computedAtUtc: stamp(w),
             metricKey: 'rhr',
             ratingLong: 2,
             anchors: w === '2026-12-07' ? JSON.stringify(anchors) : anchors,
@@ -490,6 +504,36 @@ describe('createMcpReader', () => {
         ['2026-11-23', '2026-11-16'],
       );
       assert.equal('metrics' in bare[0]!, false);
+    } finally {
+      s.close();
+    }
+  });
+
+  it('nests only the metric rows of the snapshot computation', async () => {
+    const s = await createTestStore();
+    try {
+      const week = '2026-12-07';
+      const before = stamp(week);
+      const after = before + 3_600_000;
+      // A recompute whose snapshot arrived but whose metrics did not yet:
+      // rhr still carries the earlier stamp, steps is already the new one.
+      await put(s, 'assessment_snapshots', [
+        rec(week, { weekStartIsoDate: week, computedAtUtc: after, score: 2.4 }),
+        rec('2026-11-30', { weekStartIsoDate: '2026-11-30', score: 1 }),
+      ]);
+      await put(s, 'assessment_metrics', [
+        rec(`rhr:${week}`, { weekStartIsoDate: week, metricKey: 'rhr', computedAtUtc: before }),
+        rec(`steps:${week}`, { weekStartIsoDate: week, metricKey: 'steps', computedAtUtc: after }),
+        rec(`vo2max:${week}`, { weekStartIsoDate: week, metricKey: 'vo2max' }),
+        rec('rhr:2026-11-30', { weekStartIsoDate: '2026-11-30', metricKey: 'rhr' }),
+      ]);
+      const rows = (await createMcpReader(s.client).listAssessments({})).result.rows;
+      assert.deepEqual(
+        (rows[0]!.metrics as Record<string, unknown>[]).map((m) => m.id),
+        [`steps:${week}`],
+      );
+      // A snapshot without a stamp pairs with nothing, an unstamped row included.
+      assert.deepEqual(rows[1]!.metrics, []);
     } finally {
       s.close();
     }

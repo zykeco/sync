@@ -88,6 +88,13 @@ newest first (`order=asc` reverses), `limit` 1 to 1000 (default 100), and contin
 
 Errors are `{ code, message, details? }` with the HTTP status.
 
+`assessment-metrics` answers every metric row as stored. Snapshots and metrics sync as separate
+collections, so a recompute of a week can land its snapshot before its metrics. A metric row
+belongs to a snapshot only when both have the same `weekStartIsoDate` and the same
+`computedAtUtc`; leave out rows with a missing or different `computedAtUtc`
+(`metricBelongsToSnapshot` of `@zykeco/sync-protocol` applies the rule). The MCP read
+`listAssessments` nests only the rows that pass it.
+
 ## Webhooks
 
 The webhook core: Standard Webhooks signing, the events and a delivery engine over a `WebhookStore`

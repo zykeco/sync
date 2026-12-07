@@ -492,17 +492,18 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
           week('2026-12-07', null, false),
         ]);
         const anchors = { mLow: 5, zLow: 7, pLow: 8, pHigh: 9, zHigh: 10, mHigh: 11 };
-        const row = (metricKey: string, weekStartIsoDate: string, a: unknown) =>
+        const row = (metricKey: string, weekStartIsoDate: string, a: unknown, stamp?: number) =>
           rec(`${metricKey}:${weekStartIsoDate}`, {
             weekStartIsoDate,
             metricKey,
+            ...(stamp === undefined ? {} : { computedAtUtc: stamp }),
             domain: 'sleep',
             ratingLong: 1.2,
             anchors: a,
           });
         await s.h.push('assessment_metrics', [
-          row('sleep_duration', '2026-11-30', anchors),
-          row('sleep_regularity', '2026-11-30', JSON.stringify(anchors)),
+          row('sleep_duration', '2026-11-30', anchors, T0),
+          row('sleep_regularity', '2026-11-30', JSON.stringify(anchors), T0 - DAY),
           row('sleep_duration', '2026-12-07', anchors),
         ]);
 
@@ -523,6 +524,12 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
         for (const m of metrics.data as Record<string, unknown>[]) {
           assert.deepEqual(m.anchors, anchors);
         }
+        // Raw rows: every computation as stored, its stamp passed through for
+        // the client to pair with a snapshot.
+        assert.deepEqual(
+          (metrics.data as Record<string, unknown>[]).map((m) => m.computedAtUtc),
+          [T0 - DAY, T0],
+        );
         const one = await s.json('/v1/data/assessment-metrics?metric=sleep_duration&order=asc');
         assert.deepEqual(ids(one), ['sleep_duration:2026-11-30', 'sleep_duration:2026-12-07']);
       }),

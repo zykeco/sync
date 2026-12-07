@@ -5,6 +5,7 @@ import {
   ASSESSMENT_BANDS,
   ASSESSMENT_TRENDS,
   assessmentMetricRecordId,
+  metricBelongsToSnapshot,
   readAssessmentMetric,
   readAssessmentSnapshot,
 } from '../src/index.js';
@@ -31,6 +32,7 @@ const SNAPSHOT = {
 const METRIC = {
   weekStartIsoDate: '2026-12-07',
   metricKey: 'sleep_duration',
+  computedAtUtc: 1_796_600_000_000,
   domain: 'sleep',
   direction: 'band',
   rawLong: 7.4,
@@ -115,6 +117,36 @@ describe('readAssessmentMetric', () => {
   it('rejects a payload without a week or a metric key', () => {
     assert.equal(readAssessmentMetric({ ...METRIC, metricKey: '' }), null);
     assert.equal(readAssessmentMetric({ ...METRIC, weekStartIsoDate: undefined }), null);
+  });
+});
+
+describe('metricBelongsToSnapshot', () => {
+  const snapshot = readAssessmentSnapshot(SNAPSHOT)!;
+  const metric = readAssessmentMetric(METRIC)!;
+
+  it('reads the computation stamp of a metric row', () => {
+    assert.equal(metric.computedAtUtc, SNAPSHOT.computedAtUtc);
+  });
+
+  it('pairs a row with the snapshot of the same computation', () => {
+    assert.equal(metricBelongsToSnapshot(metric, snapshot), true);
+  });
+
+  it('rejects a row of an earlier computation of the same week', () => {
+    const newer = { ...snapshot, computedAtUtc: snapshot.computedAtUtc! + 60_000 };
+    assert.equal(metricBelongsToSnapshot(metric, newer), false);
+  });
+
+  it('rejects a row without a stamp, also against a snapshot without one', () => {
+    const unstamped = readAssessmentMetric({ ...METRIC, computedAtUtc: undefined })!;
+    assert.equal(unstamped.computedAtUtc, null);
+    assert.equal(metricBelongsToSnapshot(unstamped, snapshot), false);
+    assert.equal(metricBelongsToSnapshot(unstamped, { ...snapshot, computedAtUtc: null }), false);
+  });
+
+  it('rejects a row of another week with the same stamp', () => {
+    const other = { ...metric, weekStartIsoDate: '2026-11-30' };
+    assert.equal(metricBelongsToSnapshot(other, snapshot), false);
   });
 });
 

@@ -345,6 +345,12 @@ export const AssessmentMetric = Open(
     ...Envelope,
     weekStartIsoDate: IsoDate,
     metricKey: Type.String(),
+    computedAtUtc: Opt(
+      Type.Number({
+        description:
+          'The `computedAtUtc` of the snapshot this row was computed with (UTC ms). Snapshots and metrics sync separately, so a row belongs to a snapshot of the same week only when the two values are equal; a missing or different value is another computation of that week',
+      }),
+    ),
     domain: Opt(Type.String({ description: '`sleep`, `activity`, `fitness` or `body`' })),
     direction: Opt(Type.String({ description: '`higher`, `lower` or `band`' })),
     rawLong: Num,

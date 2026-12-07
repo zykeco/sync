@@ -117,6 +117,7 @@ const ID_PARAM = [
 
 interface ResourceDocs {
   summary: string;
+  description?: string;
   schema: TSchema;
   query: QueryParam[];
   extra?: Record<string, TSchema>;
@@ -249,6 +250,8 @@ const RESOURCE_DOCS = new Map<string, ResourceDocs>([
     'assessment-metrics',
     {
       summary: 'Per-metric rows of the weekly Assessment',
+      description:
+        'Raw rows, every computation as stored. Snapshots and metrics sync as separate collections, so a recompute of a week can land its snapshot before its metrics: pair a row with a snapshot only when both have the same `weekStartIsoDate` and the same `computedAtUtc`, and leave out rows with a missing or different `computedAtUtc`.',
       schema: S.AssessmentMetric,
       query: [
         ...dateRange('weekStartIsoDate'),
@@ -314,6 +317,7 @@ export function dataRouteTable(): DataRoute[] {
     routes.push({
       path: `/v1/data/${def.name}`,
       summary: docs.summary,
+      ...(docs.description ? { description: docs.description } : {}),
       tag: 'Data',
       scope: 'data:read',
       query: [...docs.query, ORDER, LIMIT, CURSOR],

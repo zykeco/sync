@@ -16,7 +16,9 @@ import { Type, type Static } from '@sinclair/typebox';
  *   values and ratings per window, coverage, the measuring method and its
  *   confidence, the effective weight, and the reference anchors that were in
  *   force that week, so an old week reads against the reference it was rated
- *   with.
+ *   with. Each row carries the `computedAtUtc` of its snapshot: the two
+ *   collections sync separately, so a reader pairs a row with a snapshot only
+ *   when the values match ({@link metricBelongsToSnapshot}).
  *
  * Scores and ratings are stored unrounded; one decimal is a presentation rule.
  *
@@ -102,6 +104,13 @@ export const AssessmentMetricPayload = Type.Object(
   {
     weekStartIsoDate: Type.Optional(Type.String()),
     metricKey: Type.Optional(Type.String()),
+    /**
+     * The `computedAtUtc` of the snapshot this row was computed with (Unix ms).
+     * Snapshots and metrics sync as separate collections, so a recompute of a
+     * week can land its snapshot before its metrics: a row belongs to a
+     * snapshot only when the two values are equal.
+     */
+    computedAtUtc: NullableNumber,
     domain: NullableString,
     direction: NullableString,
     rawLong: NullableNumber,
@@ -164,6 +173,8 @@ export interface AssessmentAnchorsRead {
 export interface AssessmentMetricRead {
   weekStartIsoDate: string;
   metricKey: string;
+  /** Equals the `computedAtUtc` of the snapshot it belongs to; see {@link metricBelongsToSnapshot}. */
+  computedAtUtc: number | null;
   domain: string | null;
   direction: string | null;
   rawLong: number | null;
@@ -184,6 +195,23 @@ export interface AssessmentMetricRead {
 /** The record id of one metric row: `<metricKey>:<weekStartIsoDate>`. */
 export function assessmentMetricRecordId(metricKey: string, weekStartIsoDate: string): string {
   return `${metricKey}:${weekStartIsoDate}`;
+}
+
+/**
+ * Whether a metric row was computed together with a snapshot: same week and
+ * the same `computedAtUtc`. A row with a missing or different value belongs to
+ * another computation of that week (an update still in flight) and is not
+ * shown with this snapshot.
+ */
+export function metricBelongsToSnapshot(
+  metric: Pick<AssessmentMetricRead, 'weekStartIsoDate' | 'computedAtUtc'>,
+  snapshot: Pick<AssessmentSnapshotRead, 'weekStartIsoDate' | 'computedAtUtc'>,
+): boolean {
+  return (
+    metric.weekStartIsoDate === snapshot.weekStartIsoDate &&
+    metric.computedAtUtc !== null &&
+    metric.computedAtUtc === snapshot.computedAtUtc
+  );
 }
 
 const ISO_DATE_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
@@ -279,6 +307,7 @@ export function readAssessmentMetric(payload: unknown): AssessmentMetricRead | n
   return {
     weekStartIsoDate,
     metricKey,
+    computedAtUtc: pickNumber(payload, 'computedAtUtc'),
     domain: pickString(payload, 'domain'),
     direction: pickString(payload, 'direction'),
     rawLong: pickNumber(payload, 'rawLong'),
