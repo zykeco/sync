@@ -1,6 +1,6 @@
 {
   "name": "@zykeco/data-api",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "The Zyke REST data API: read layer, Hono routes, OpenAPI document and conformance suite shared by Zyke sync servers.",
   "keywords": [
     "zyke",
@@ -51,8 +51,8 @@
   },
   "dependencies": {
     "@sinclair/typebox": "^0.34.0",
-    "@zykeco/server-core": "^0.16.0",
-    "@zykeco/sync-protocol": "^0.16.0"
+    "@zykeco/server-core": "^0.17.0",
+    "@zykeco/sync-protocol": "^0.17.0"
   },
   "peerDependencies": {
     "hono": "^4.12.0"
