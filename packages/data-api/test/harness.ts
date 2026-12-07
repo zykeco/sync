@@ -21,7 +21,11 @@ import {
 } from '../src/index.js';
 import type { ConformanceHarness } from '../src/conformance/index.js';
 
-/** The `records` table as the servers create it (blob id: no affinity). */
+/**
+ * The `records` table as both servers create it (blob id: no affinity), with
+ * the one sort index they share. Zyke Cloud's extra heart rate minute index is
+ * {@link CLOUD_HR_MINUTE_INDEX}.
+ */
 const RECORDS_DDL = [
   `CREATE TABLE records (
   collection text NOT NULL,
@@ -33,9 +37,11 @@ const RECORDS_DDL = [
   synced_at integer DEFAULT 0 NOT NULL,
   PRIMARY KEY (collection, id)
 )`,
-  "CREATE INDEX records_hr_minute_idx ON records (collection, json_extract(payload, '$.minuteStartUtc'))",
   "CREATE INDEX records_activity_started_idx ON records (collection, json_extract(payload, '$.startedAtUtc'))",
 ];
+
+export const CLOUD_HR_MINUTE_INDEX =
+  "CREATE INDEX records_hr_minute_idx ON records (collection, json_extract(payload, '$.minuteStartUtc'))";
 
 const bindId = (id: RecordId) => (typeof id === 'number' ? BigInt(id) : id);
 
@@ -48,10 +54,13 @@ export interface TestStore {
  * A temp-file store with the change feed and the read indexes installed (a
  * `file:` URL, as both servers use).
  */
-export async function createTestStore(): Promise<TestStore> {
+export async function createTestStore(extraDdl: readonly string[] = []): Promise<TestStore> {
   const dir = mkdtempSync(join(tmpdir(), 'data-api-'));
   const client = createClient({ url: `file:${join(dir, 'store.db')}` });
-  await client.batch([...RECORDS_DDL, ...CHANGE_FEED_MIGRATION, ...DATA_API_INDEXES], 'write');
+  await client.batch(
+    [...RECORDS_DDL, ...CHANGE_FEED_MIGRATION, ...DATA_API_INDEXES, ...extraDdl],
+    'write',
+  );
   return {
     client,
     close() {

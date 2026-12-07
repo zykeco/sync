@@ -4,9 +4,10 @@ import { describe, it } from 'node:test';
 import { encodeListCursor } from '../src/cursor.js';
 import { changesQuery } from '../src/read/changes.js';
 import { listResource, type ListParams } from '../src/read/list.js';
+import { SERVER_INDEXED } from '../src/read/indexes.js';
 import { LIST_RESOURCES } from '../src/read/resources.js';
-import { jx, type SqlClient, type SqlStatement } from '../src/sql.js';
-import { createTestStore } from './harness.js';
+import { type SqlClient, type SqlStatement } from '../src/sql.js';
+import { CLOUD_HR_MINUTE_INDEX, createTestStore } from './harness.js';
 
 interface Step {
   id: number;
@@ -14,8 +15,12 @@ interface Step {
   detail: string;
 }
 
-async function plan(sql: string, args: unknown[]): Promise<Step[]> {
-  const store = await createTestStore();
+async function plan(
+  sql: string,
+  args: unknown[],
+  extraDdl: readonly string[] = [],
+): Promise<Step[]> {
+  const store = await createTestStore(extraDdl);
   try {
     const result = await store.client.execute({
       sql: `EXPLAIN QUERY PLAN ${sql}`,
@@ -57,11 +62,20 @@ async function capturedQuery(read: (client: SqlClient) => Promise<unknown>): Pro
   return captured;
 }
 
-/** `records` is read through an index (any) with no sort of its own. */
-function readsInIndexOrder(steps: Step[]): boolean {
+/**
+ * `records` is read through an index with no sort of its own. A collection
+ * read through a server's `(collection, key)` index (no id) may sort the ties
+ * on the id: SQLite's right-part sort works one group of equal keys at a time
+ * and stops with the page. A sort of the whole result never passes.
+ */
+function readsInIndexOrder(steps: Step[], allowTieSort: boolean): boolean {
   const read = steps.find((s) => /^(SCAN|SEARCH) records USING (COVERING )?INDEX /.test(s.detail));
   if (!read) return false;
-  return !steps.some((s) => s.detail.includes('TEMP B-TREE FOR ORDER BY'));
+  return !steps.some(
+    (s) =>
+      s.detail.includes('TEMP B-TREE') &&
+      !(allowTieSort && s.detail === 'USE TEMP B-TREE FOR RIGHT PART OF ORDER BY'),
+  );
 }
 
 /** The index read is bounded by a sort key, not just the collection. */
@@ -104,25 +118,21 @@ describe('query plans', () => {
           const query = await capturedQuery((client) =>
             listResource(client, def, { ...params, cursor }),
           );
-          const steps = await plan(query.sql, query.args);
-          const text = `${def.name} ${order} ${cursor ? 'continuation' : 'first page'}\n${steps
-            .map((s) => `${s.id} ${s.parent} ${s.detail}`)
-            .join('\n')}`;
-          assert.ok(readsInIndexOrder(steps), text);
-          // A continuation seeks to its position, it does not walk the pages before it.
-          if (cursor) assert.ok(seeksPastCollection(steps), text);
+          // Self-hosted has only the shared indexes, Zyke Cloud its minute index too.
+          for (const [server, extra] of [
+            ['self-hosted', []],
+            ['zyke-cloud', [CLOUD_HR_MINUTE_INDEX]],
+          ] as const) {
+            const steps = await plan(query.sql, query.args, extra);
+            const text = `${server} ${def.name} ${order} ${cursor ? 'continuation' : 'first page'}\n${steps
+              .map((s) => `${s.id} ${s.parent} ${s.detail}`)
+              .join('\n')}`;
+            assert.ok(readsInIndexOrder(steps, SERVER_INDEXED.has(def.collection)), text);
+            // A continuation seeks to its position, it does not walk the pages before it.
+            if (cursor) assert.ok(seeksPastCollection(steps), text);
+          }
         }
       }
     }
-  });
-
-  it('reads a heart rate window through the minute index', async () => {
-    const msu = jx('minuteStartUtc');
-    const steps = await plan(
-      `SELECT id FROM records WHERE collection = ? AND ${msu} IS NOT NULL AND ${msu} >= ? AND ${msu} < ? ` +
-        `ORDER BY ${msu} DESC, id DESC LIMIT ?`,
-      ['heart_rate_minute', 0, 60_000, 101],
-    );
-    assert.ok(steps.some((s) => s.detail.includes('USING INDEX records_hr_minute_idx')));
   });
 });

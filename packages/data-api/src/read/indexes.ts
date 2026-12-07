@@ -3,11 +3,13 @@ import { sortExpressions } from './list.js';
 import { LIST_RESOURCES } from './resources.js';
 
 /**
- * Collections the servers already index by their sort key in their own
- * migrations (`records_hr_minute_idx`, `records_activity_started_idx`): a
- * second index there would double the write cost of the largest collections.
+ * Collections both servers already index by their sort key in their own
+ * migrations (`records_activity_started_idx` on `(collection, startedAtUtc)`):
+ * a second index there would only add write cost. Its pages sort ties on the
+ * id among equal start times, a sort bounded by the page, not the collection.
+ * Heart rate is not here: only Zyke Cloud has a minute index of its own.
  */
-const SERVER_INDEXED = new Set<string>(['heart_rate_minute', 'activities']);
+export const SERVER_INDEXED: ReadonlySet<string> = new Set(['activities']);
 
 /**
  * The indexes the typed list endpoints read through: one partial index per

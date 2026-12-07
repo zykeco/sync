@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { hidesReadyScore, readUserPreferences } from '@zykeco/sync-protocol';
 import { Hono } from 'hono';
 
 import { createDataRoutes, type Principal, type SqlClient } from '../src/index.js';
+import { HIDES_READY_SCORE_SQL } from '../src/read/preferences.js';
 import { createTestStore, pushRecords } from './harness.js';
 
 const T0 = Date.UTC(2026, 11, 1);
@@ -72,6 +74,52 @@ describe('read snapshots', () => {
       }
     } finally {
       store.close();
+    }
+  });
+});
+
+/**
+ * The cursor's visibility flag comes from the parsed preferences, the row
+ * filter from SQL. If the two ever disagreed, cursors would be bound to a
+ * visibility the rows were not filtered by.
+ */
+describe('score visibility', () => {
+  it('reads the same in SQL as in the parsed preferences', async () => {
+    const values: unknown[] = [
+      'hide',
+      'Hide',
+      ' hide',
+      'hide ',
+      'numbers',
+      '',
+      1,
+      true,
+      null,
+      ['hide'],
+      { hide: 1 },
+    ];
+    for (const value of [undefined, ...values]) {
+      const store = await createTestStore();
+      try {
+        const payload =
+          value === undefined ? { name: 'Ada' } : { name: 'Ada', scoreDisplayMode: value };
+        await pushRecords(store.client, 'user_profile', [
+          { id: 1, updatedAt: T0, payloadVersion: 1, payload },
+        ] as never);
+        const result = await store.client.execute(`SELECT ${HIDES_READY_SCORE_SQL} AS hidden`);
+        const sql = Number(result.rows[0]!.hidden) === 1;
+        assert.equal(sql, hidesReadyScore(readUserPreferences(payload)), JSON.stringify(value));
+      } finally {
+        store.close();
+      }
+    }
+    // And with no profile at all.
+    const empty = await createTestStore();
+    try {
+      const result = await empty.client.execute(`SELECT ${HIDES_READY_SCORE_SQL} AS hidden`);
+      assert.equal(Number(result.rows[0]!.hidden), 0);
+    } finally {
+      empty.close();
     }
   });
 });
