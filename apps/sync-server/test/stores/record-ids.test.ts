@@ -129,9 +129,11 @@ test('migrating an integer-era database keeps its rows, their integer ids and th
     sql`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'records' AND sql IS NOT NULL ORDER BY name`,
   );
   assert.deepEqual(
-    indexes.map((i) => i.name),
+    indexes.map((i) => i.name).filter((name) => !name.startsWith('records_api_')),
     ['records_activity_started_idx', 'records_change_seq_idx', 'records_hr_minute_idx'],
   );
+  // The REST read indexes (DATA_API_INDEXES), one per typed collection, come with runMigrations.
+  assert.ok(indexes.some((i) => i.name === 'records_api_daily_metrics_idx'));
 
   // The change feed migration numbers existing rows in arrival order (synced_at, then collection).
   const seqs = await db.select({ id: records.id, changeSeq: records.changeSeq }).from(records);

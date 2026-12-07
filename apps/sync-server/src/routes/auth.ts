@@ -5,12 +5,23 @@ export interface AuthEnv {
   Variables: Record<string, never>;
 }
 
-function extractBearer(c: Context): string | undefined {
-  const header = c.req.header('authorization') ?? c.req.header('Authorization');
+/** Exactly `Bearer <token>`: one token, no further components. */
+const BEARER = /^Bearer +(\S+)$/i;
+
+/**
+ * The token of an `Authorization: Bearer <token>` header, or undefined. A
+ * header with anything after the token (`Bearer a b`) carries no token at
+ * all, so no credential can hide behind or in front of another one. Shared
+ * by the sync routes and the REST data API, so both read one credential the
+ * same way.
+ */
+export function bearerToken(header: string | undefined): string | undefined {
   if (!header) return undefined;
-  const [scheme, token] = header.split(' ');
-  if (scheme?.toLowerCase() !== 'bearer' || !token) return undefined;
-  return token;
+  return BEARER.exec(header.trim())?.[1];
+}
+
+function extractBearer(c: Context): string | undefined {
+  return bearerToken(c.req.header('authorization'));
 }
 
 export function requireAuth(level: AccessLevel, auth: AuthConfig): MiddlewareHandler {
