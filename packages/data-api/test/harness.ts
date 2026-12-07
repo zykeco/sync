@@ -21,7 +21,11 @@ import {
 } from '../src/index.js';
 import type { ConformanceHarness } from '../src/conformance/index.js';
 
-/** The `records` table as the servers create it (blob id: no affinity). */
+/**
+ * The `records` table as both servers create it (blob id: no affinity), with
+ * the sort indexes both ship (self-hosted migrations 0000 and 0002, Zyke
+ * Cloud's schema DDL).
+ */
 const RECORDS_DDL = [
   `CREATE TABLE records (
   collection text NOT NULL,

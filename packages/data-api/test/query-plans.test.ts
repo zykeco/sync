@@ -4,8 +4,9 @@ import { describe, it } from 'node:test';
 import { encodeListCursor } from '../src/cursor.js';
 import { changesQuery } from '../src/read/changes.js';
 import { listResource, type ListParams } from '../src/read/list.js';
+import { SERVER_INDEXED } from '../src/read/indexes.js';
 import { LIST_RESOURCES } from '../src/read/resources.js';
-import { jx, type SqlClient, type SqlStatement } from '../src/sql.js';
+import { type SqlClient, type SqlStatement } from '../src/sql.js';
 import { createTestStore } from './harness.js';
 
 interface Step {
@@ -43,6 +44,12 @@ function walksIndexInOrder(steps: Step[], table: string, index: string): boolean
 
 const STATE = { epoch: 0, scoreHidden: false };
 
+/** The sort indexes both servers ship in their own migrations, by collection. */
+const SHIPPED_INDEXES = new Map([
+  ['heart_rate_minute', 'records_hr_minute_idx'],
+  ['activities', 'records_activity_started_idx'],
+]);
+
 /** The rows query a read sends, captured from its snapshot batch (the last statement). */
 async function capturedQuery(read: (client: SqlClient) => Promise<unknown>): Promise<SqlStatement> {
   let captured: SqlStatement | undefined;
@@ -57,11 +64,22 @@ async function capturedQuery(read: (client: SqlClient) => Promise<unknown>): Pro
   return captured;
 }
 
-/** `records` is read through an index (any) with no sort of its own. */
-function readsInIndexOrder(steps: Step[]): boolean {
-  const read = steps.find((s) => /^(SCAN|SEARCH) records USING (COVERING )?INDEX /.test(s.detail));
+/**
+ * `records` is read through an index with no sort of its own. A collection
+ * read through a server's `(collection, key)` index (no id) may sort the ties
+ * on the id: SQLite's right-part sort works one group of equal keys at a time
+ * and stops with the page. A sort of the whole result never passes.
+ */
+function readsInIndexOrder(steps: Step[], index: string, allowTieSort: boolean): boolean {
+  const read = steps.find((s) =>
+    new RegExp(`^(SCAN|SEARCH) records USING (COVERING )?INDEX ${index}\\b`).test(s.detail),
+  );
   if (!read) return false;
-  return !steps.some((s) => s.detail.includes('TEMP B-TREE FOR ORDER BY'));
+  return !steps.some(
+    (s) =>
+      s.detail.includes('TEMP B-TREE') &&
+      !(allowTieSort && s.detail === 'USE TEMP B-TREE FOR RIGHT PART OF ORDER BY'),
+  );
 }
 
 /** The index read is bounded by a sort key, not just the collection. */
@@ -108,21 +126,15 @@ describe('query plans', () => {
           const text = `${def.name} ${order} ${cursor ? 'continuation' : 'first page'}\n${steps
             .map((s) => `${s.id} ${s.parent} ${s.detail}`)
             .join('\n')}`;
-          assert.ok(readsInIndexOrder(steps), text);
+          // The shipped schema: a server's own index where it has one, ours elsewhere.
+          const serverIndexed = SERVER_INDEXED.has(def.collection);
+          const index = SHIPPED_INDEXES.get(def.collection) ?? `records_api_${def.collection}_idx`;
+          assert.equal(serverIndexed, SHIPPED_INDEXES.has(def.collection), def.collection);
+          assert.ok(readsInIndexOrder(steps, index, serverIndexed), text);
           // A continuation seeks to its position, it does not walk the pages before it.
           if (cursor) assert.ok(seeksPastCollection(steps), text);
         }
       }
     }
-  });
-
-  it('reads a heart rate window through the minute index', async () => {
-    const msu = jx('minuteStartUtc');
-    const steps = await plan(
-      `SELECT id FROM records WHERE collection = ? AND ${msu} IS NOT NULL AND ${msu} >= ? AND ${msu} < ? ` +
-        `ORDER BY ${msu} DESC, id DESC LIMIT ?`,
-      ['heart_rate_minute', 0, 60_000, 101],
-    );
-    assert.ok(steps.some((s) => s.detail.includes('USING INDEX records_hr_minute_idx')));
   });
 });

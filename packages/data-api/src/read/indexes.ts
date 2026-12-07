@@ -3,11 +3,16 @@ import { sortExpressions } from './list.js';
 import { LIST_RESOURCES } from './resources.js';
 
 /**
- * Collections the servers already index by their sort key in their own
- * migrations (`records_hr_minute_idx`, `records_activity_started_idx`): a
- * second index there would double the write cost of the largest collections.
+ * Collections both servers already index by their sort key in their own
+ * migrations: `records_hr_minute_idx` on `(collection, minuteStartUtc)` and
+ * `records_activity_started_idx` on `(collection, startedAtUtc)`. Those
+ * indexes seek the range and give the order of the leading key; only ties
+ * (rows of the same minute or start time) are sorted by id, one group at a
+ * time, and the walk still stops with the page. A second index with the id
+ * would remove that small sort at the price of a second index write on every
+ * heart rate minute, the largest collection, so the servers keep theirs.
  */
-const SERVER_INDEXED = new Set<string>(['heart_rate_minute', 'activities']);
+export const SERVER_INDEXED: ReadonlySet<string> = new Set(['heart_rate_minute', 'activities']);
 
 /**
  * The indexes the typed list endpoints read through: one partial index per

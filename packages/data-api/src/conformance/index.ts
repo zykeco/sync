@@ -730,22 +730,38 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
     );
 
     it(
-      'emits integer-id deletions while the score is hidden, but not deleted score keys',
+      'withholds legacy integer-id score rows but emits their deletions, unlike deleted score keys',
       withSession(async (s) => {
         await s.h.push('user_profile', [HIDE_PROFILE]);
         await s.h.push('daily_metrics', [
           rec(5, { isoDate: '2026-12-01', metricKey: 'rhr', value: 50 }),
-          metric('ready_score', '2026-12-01', 70),
+          // A row of the deprecated old app: an integer id, the key only in the payload.
+          rec(6, { isoDate: '2026-12-01', metricKey: 'ready_score', value: 70 }),
+          metric('ready_score', '2026-12-02', 72),
         ]);
-        const start = await feed(s, null);
-        await s.h.remove('daily_metrics', [5, 'ready_score:2026-12-01']);
-        // An integer id is an opaque row number (old app rows): its deletion
-        // says nothing about the score, and withholding it would leave a
-        // deleted row behind in every consumer.
+        const start = await feed(s, null, 'include=records');
+        assert.deepEqual(
+          start.data.map((c) => c.id),
+          [1, 5],
+        );
+        assert.deepEqual(ids(await s.json('/v1/data/daily-metrics')), [5]);
+        assert.deepEqual(ids(await s.json('/v1/data/records/daily_metrics')), [5]);
+
+        await s.h.remove('daily_metrics', [5, 6, 'ready_score:2026-12-02']);
+        // An integer id is an opaque row number: its deletion names no key and
+        // carries no value, and a reader never received row 6 under this
+        // visibility (cursors expire when it changes). Only that some row was
+        // deleted shows. Withholding integer-id deletions would leave every
+        // deleted old-app row behind in every consumer, as a tombstone cannot
+        // tell a score row from any other. Text ids name their key and stay
+        // withheld.
         const next = await feed(s, start.nextCursor);
         assert.deepEqual(
           next.data.map((c) => [c.id, c.op]),
-          [[5, 'delete']],
+          [
+            [5, 'delete'],
+            [6, 'delete'],
+          ],
         );
       }),
     );

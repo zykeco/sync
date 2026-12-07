@@ -49,8 +49,10 @@ export function hiddenScoreFilter(metricKeyExpr: string): string {
  * Integer ids (rows of the deprecated old app) name nothing and are emitted:
  * such an id is an opaque row number, and a consumer never saw the record it
  * deleted while the score was hidden (cursors expire when the visibility
- * changes), so the deletion tells it nothing about the score. Withholding
- * them would instead leave deleted non-score rows behind in every consumer.
+ * changes), so the deletion carries no key and no value. What does show is
+ * that some row the reader never received was deleted. Withholding them would
+ * instead leave deleted non-score rows behind in every consumer, as a
+ * tombstone cannot tell a score row from any other.
  */
 export function hiddenScoreIdFilter(idExpr = 'id'): string {
   return (
