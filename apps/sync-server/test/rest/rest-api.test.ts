@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 
-import { DATA_API_INDEXES, SCOPES } from '@zykeco/data-api';
+import { DATA_API_INDEXES } from '@zykeco/data-api';
 import { Hono } from 'hono';
 
 import { createRestAuthorize } from '../../src/rest/authorize.js';
@@ -27,10 +27,10 @@ describe('REST data API: credentials', () => {
     await ctx.close();
   });
 
-  it('gives the write secret every scope and no key id', async () => {
+  it('gives the write secret only data:read (no webhooks here) and no key id', async () => {
     const res = await get(ctx, '/v1/whoami', ctx.env.writeSecret);
     assert.equal(res.status, 200);
-    assert.deepEqual(await body(res), { server: 'self-hosted', scopes: [...SCOPES] });
+    assert.deepEqual(await body(res), { server: 'self-hosted', scopes: ['data:read'] });
   });
 
   it('gives the read secret data:read', async () => {
@@ -101,6 +101,36 @@ describe('REST data API: credentials', () => {
     assert.equal((await post('/v1/sync/wipe', { confirm: 'wipe-all-data' })).status, 401);
   });
 
+  it('keeps a REST key and the write credential apart, also when combined in one header', async () => {
+    const sync = (authorization: string) =>
+      fetch(`${ctx.url}/v1/sync/daily_metrics/batch`, {
+        method: 'POST',
+        headers: [
+          ['authorization', authorization],
+          ['content-type', 'application/json'],
+        ],
+        body: JSON.stringify({ rows: [] }),
+      });
+    const rest = (authorization: string) =>
+      fetch(`${ctx.url}/v1/whoami`, { headers: { authorization } });
+    const W = ctx.env.writeSecret;
+    const K = KEY.secret;
+
+    // The key alone never writes; the write secret alone writes.
+    assert.equal((await sync(`Bearer ${K}`)).status, 401);
+    assert.equal((await sync(`Bearer ${W}`)).status, 200);
+    // A header carrying both, in either order, is neither credential on either surface.
+    for (const header of [`Bearer ${K} ${W}`, `Bearer ${W} ${K}`]) {
+      assert.equal((await sync(header)).status, 401, header);
+      assert.equal((await rest(header)).status, 401, header);
+    }
+    // On REST the write secret is not an API key: it holds data:read and no key id.
+    assert.deepEqual(await body(await rest(`Bearer ${W}`)), {
+      server: 'self-hosted',
+      scopes: ['data:read'],
+    });
+  });
+
   it('never accepts an API key as the MCP client secret', async () => {
     const { status } = await obtainToken(ctx.url, ctx.env.mcp!.clientId, KEY.secret);
     assert.equal(status, 401);
@@ -127,7 +157,7 @@ describe('REST data API: credentials', () => {
 });
 
 describe('REST data API: insufficient scope', () => {
-  it('answers 403 when a credential lacks the scope', async () => {
+  it('answers 403 for a webhook scope, which no credential holds', async () => {
     const app = new Hono();
     const authorize = createRestAuthorize({
       readSecret: 'r'.repeat(32),
@@ -138,15 +168,14 @@ describe('REST data API: insufficient scope', () => {
       const result = await authorize(c, 'webhooks:write');
       return result instanceof Response ? result : c.json(result);
     });
-    const refused = await app.request('/probe', {
-      headers: { authorization: `Bearer ${KEY.secret}` },
-    });
-    assert.equal(refused.status, 403);
-    assert.equal((await body(refused)).code, 'insufficient_scope');
-    const allowed = await app.request('/probe', {
-      headers: { authorization: `Bearer ${'w'.repeat(32)}` },
-    });
-    assert.equal(allowed.status, 200);
+    // No self-hosted credential holds a webhook scope, the write secret included.
+    for (const secret of [KEY.secret, 'r'.repeat(32), 'w'.repeat(32)]) {
+      const refused = await app.request('/probe', {
+        headers: { authorization: `Bearer ${secret}` },
+      });
+      assert.equal(refused.status, 403);
+      assert.equal((await body(refused)).code, 'insufficient_scope');
+    }
   });
 });
 

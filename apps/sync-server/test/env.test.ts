@@ -134,21 +134,35 @@ describe('loadEnv: REST data API', () => {
   });
 
   const A = 'a'.repeat(32);
-  const B = 'b:' + 'c'.repeat(40);
+  const B = 'c'.repeat(40) + '==';
 
   it('is on by default, with no extra keys', () => {
     baseValid();
     assert.deepEqual(loadEnv().restApi, { apiKeys: [] });
   });
 
-  it('is off with REST_API_ENABLED=false in any case', () => {
-    for (const value of ['false', 'FALSE', 'False']) {
+  it('is off with REST_API_ENABLED=false in any case, trimmed', () => {
+    for (const value of ['false', 'FALSE', 'False', ' false ', 'false\n']) {
       baseValid({ REST_API_ENABLED: value });
-      assert.equal(loadEnv().restApi, null);
+      assert.equal(loadEnv().restApi, null, JSON.stringify(value));
     }
   });
 
-  it('parses name:secret pairs, trims blanks and keeps colons in the secret', () => {
+  it('is on with REST_API_ENABLED=true in any case, or unset, or empty', () => {
+    for (const value of ['true', 'TRUE', ' True ', undefined, '', '  ']) {
+      baseValid({ REST_API_ENABLED: value });
+      assert.deepEqual(loadEnv().restApi, { apiKeys: [] }, JSON.stringify(value));
+    }
+  });
+
+  it('fails startup for any other REST_API_ENABLED value', () => {
+    for (const value of ['0', 'no', 'off', 'yes', '1', 'fals', 'true false']) {
+      baseValid({ REST_API_ENABLED: value });
+      assert.throws(() => loadEnv(), /REST_API_ENABLED must be true or false/, value);
+    }
+  });
+
+  it('parses name:secret pairs and trims blanks', () => {
     baseValid({ API_KEYS: ` grafana:${A} , backup.check-1:${B},, ` });
     assert.deepEqual(loadEnv().restApi?.apiKeys, [
       { name: 'grafana', secret: A },
@@ -200,12 +214,43 @@ describe('loadEnv: REST data API', () => {
     rejects(`k1:${A},k2:${A}`, /entry k2: the secret is used by another entry/, A);
   });
 
+  const MUST_DIFFER =
+    /entry k: the secret must differ from READ_SECRET, WRITE_SECRET and MCP_TOKEN_SECRET/;
+
   it('rejects a key that reuses READ_SECRET or WRITE_SECRET', () => {
     const secret = 'r'.repeat(32);
     baseValid({ READ_SECRET: secret, API_KEYS: `k:${secret}` });
-    assert.throws(
-      () => loadEnv(),
-      /entry k: the secret must differ from READ_SECRET and WRITE_SECRET/,
-    );
+    assert.throws(() => loadEnv(), MUST_DIFFER);
+    baseValid({ WRITE_SECRET: secret, API_KEYS: `k:${secret}` });
+    assert.throws(() => loadEnv(), MUST_DIFFER);
+  });
+
+  it('rejects a key that reuses MCP_TOKEN_SECRET, with MCP on or off', () => {
+    const secret = 's'.repeat(40);
+    baseValid({ MCP_TOKEN_SECRET: secret, API_KEYS: `k:${secret}` });
+    assert.throws(() => loadEnv(), MUST_DIFFER);
+    baseValid({ MCP_ENABLED: 'false', MCP_TOKEN_SECRET: secret, API_KEYS: `k:${secret}` });
+    assert.throws(() => loadEnv(), MUST_DIFFER);
+    baseValid({ MCP_ENABLED: 'false', MCP_TOKEN_SECRET: undefined, API_KEYS: `k:${secret}` });
+    assert.equal(loadEnv().restApi?.apiKeys.length, 1);
+  });
+
+  it('accepts every RFC 6750 token character in a secret', () => {
+    const secret = 'Az09-._~+/'.repeat(4) + '==';
+    baseValid({ API_KEYS: `k:${secret}` });
+    assert.deepEqual(loadEnv().restApi?.apiKeys, [{ name: 'k', secret }]);
+  });
+
+  it('rejects a secret that is not one header-safe token, without printing it', () => {
+    const half = 'h'.repeat(20);
+    for (const secret of [
+      `${half}:${half}`,
+      `${half} ${half}`,
+      `${half}\t${half}`,
+      `${half}"${half}`,
+      `${half}=x${half}`,
+    ]) {
+      rejects(`k:${secret}`, /entry k: the secret must be one token/, half);
+    }
   });
 });

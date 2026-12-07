@@ -3,7 +3,7 @@ import { rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { describe, it } from 'node:test';
 
-import { SCOPES, type Scope } from '@zykeco/data-api';
+import type { Scope } from '@zykeco/data-api';
 import { runDataApiConformance, type ConformanceHarness } from '@zykeco/data-api/conformance';
 import { WIPE_CONFIRM_TOKEN } from '@zykeco/sync-protocol';
 
@@ -54,10 +54,8 @@ async function createHarness(): Promise<ConformanceHarness> {
   return {
     request: async (path, init) => app.request(path, init),
     token(scopes) {
-      // An API key holds exactly data:read; the write secret holds every scope.
-      if (sameScopes(scopes, ['data:read'])) return API_KEY.secret;
-      if (sameScopes(scopes, SCOPES)) return env.writeSecret;
-      return null;
+      // Every self-hosted credential holds exactly data:read; an API key is used.
+      return sameScopes(scopes, ['data:read']) ? API_KEY.secret : null;
     },
     async push(collection, records) {
       for (const rows of chunks(records)) await write(`/v1/sync/${collection}/batch`, { rows });

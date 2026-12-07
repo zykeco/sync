@@ -97,9 +97,16 @@ describe('sync routes: bearer auth', () => {
     assert.equal(res.status, 401);
   });
 
-  it('reads only the second word of the header (trailing words are ignored)', async () => {
-    const res = await post(ctx, BATCH, body, `Bearer ${ctx.env.writeSecret} extra`);
-    assert.equal(res.status, 200);
+  it('refuses a header with more than one token after Bearer', async () => {
+    for (const header of [
+      `Bearer ${ctx.env.writeSecret} extra`,
+      `Bearer extra ${ctx.env.writeSecret}`,
+      `Bearer ${ctx.env.writeSecret} ${ctx.env.writeSecret}`,
+      `Bearer${ctx.env.writeSecret}`,
+    ]) {
+      const res = await post(ctx, BATCH, body, header);
+      assert.equal(res.status, 401, header);
+    }
   });
 
   it('accepts the write secret', async () => {

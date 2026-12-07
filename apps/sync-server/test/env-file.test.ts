@@ -104,4 +104,35 @@ describe('updateEnvFile (zyke-sync-startup)', () => {
       'export PORT=1\nexport DATABASE_URL=file:a.db\nREAD_SECRET=s1\nWRITE_SECRET=w\n',
     );
   });
+
+  it('keeps an unrelated multiline value that contains an owned key, and fills the real one', () => {
+    const cert = '"-----BEGIN-----\nREAD_SECRET=not-an-assignment\nWRITE_SECRET=\n-----END-----"';
+    const existing = `PORT=3000\nDATABASE_URL=file:a.db\nCERT=${cert}\nREAD_SECRET=\nWRITE_SECRET=w\n`;
+    const update = updateEnvFile(existing, secrets());
+    assert.equal(
+      update.text,
+      `PORT=3000\nDATABASE_URL=file:a.db\nCERT=${cert}\nREAD_SECRET=s1\nWRITE_SECRET=w\n`,
+    );
+    assert.equal(update.values.CERT, cert.slice(1, -1));
+    assert.equal(update.values.READ_SECRET, 's1');
+    assert.equal(update.values.WRITE_SECRET, 'w');
+  });
+
+  it('appends when the only assignment of a missing key is inside a multiline value', () => {
+    const block = "'line one\nREAD_SECRET=inside\nline three'";
+    const existing = `NOTE=${block}\nPORT=1\nDATABASE_URL=file:a.db\nWRITE_SECRET=w\n`;
+    const update = updateEnvFile(existing, secrets());
+    assert.equal(update.text, `${existing}READ_SECRET=s1\n`);
+    assert.equal(update.values.NOTE, block.slice(1, -1));
+    assert.equal(update.values.READ_SECRET, 's1');
+  });
+
+  it('appends instead of replacing an empty secret whose quote opens a multiline value', () => {
+    const existing =
+      'PORT=1\nDATABASE_URL=file:a.db\nWRITE_SECRET=w\nREAD_SECRET="\nREAD_SECRET=x"\n';
+    const update = updateEnvFile(existing, secrets());
+    // dotenv reads READ_SECRET as the two-line quoted value: it is set, nothing to fill.
+    assert.equal(update.changed, false);
+    assert.equal(update.text, existing);
+  });
 });

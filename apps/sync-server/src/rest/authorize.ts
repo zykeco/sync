@@ -1,15 +1,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 
-import {
-  apiErrorResponse,
-  SCOPES,
-  type Authorize,
-  type Principal,
-  type Scope,
-} from '@zykeco/data-api';
-import type { Context } from 'hono';
-
+import { apiErrorResponse, type Authorize, type Principal, type Scope } from '@zykeco/data-api';
 import type { ApiKey } from '../env.js';
+import { bearerToken } from '../routes/auth.js';
 
 export interface RestCredentials {
   readSecret: string;
@@ -27,30 +20,24 @@ const UNAUTHORIZED_HEADERS = { 'www-authenticate': 'Bearer realm="zyke"' };
 
 const digestOf = (value: string): Buffer => createHash('sha256').update(value, 'utf8').digest();
 
-function bearerFrom(c: Context): string | null {
-  const header = c.req.header('authorization') ?? '';
-  if (!header.toLowerCase().startsWith('bearer ')) return null;
-  const token = header.slice(7).trim();
-  return token || null;
-}
-
 /**
  * Resolves the caller of a `/v1` request on the self-hosted server: the single
  * owner, by a secret from the environment.
  *
- * - `WRITE_SECRET` holds every scope.
- * - `READ_SECRET` holds `data:read`.
+ * - `WRITE_SECRET` and `READ_SECRET` hold `data:read`: the only scope that
+ *   means anything here (the self-hosted server has no webhooks).
  * - Each `API_KEYS` entry holds `data:read`; its name is the `keyId`.
  *
  * The presented token is compared with every credential, each as a SHA-256
  * digest with `timingSafeEqual` and without stopping at the first match, so
  * the answer time says nothing about which secret, or how much of one,
- * matched. Tokens are never logged. Answers 401 `unauthorized` or 403
+ * matched. The header must be exactly `Bearer <token>` (`bearerToken`).
+ * Tokens are never logged. Answers 401 `unauthorized` or 403
  * `insufficient_scope`.
  */
 export function createRestAuthorize(credentials: RestCredentials): Authorize<Principal> {
   const known: Credential[] = [
-    { digest: digestOf(credentials.writeSecret), scopes: [...SCOPES] },
+    { digest: digestOf(credentials.writeSecret), scopes: ['data:read'] },
     { digest: digestOf(credentials.readSecret), scopes: ['data:read'] },
     ...credentials.apiKeys.map((key) => ({
       digest: digestOf(key.secret),
@@ -60,9 +47,9 @@ export function createRestAuthorize(credentials: RestCredentials): Authorize<Pri
   ];
 
   return (c, scope) => {
-    const token = bearerFrom(c);
+    const token = bearerToken(c.req.header('authorization'));
     let match: Credential | undefined;
-    if (token !== null) {
+    if (token !== undefined) {
       const presented = digestOf(token);
       for (const credential of known) {
         // The comparison runs for every credential; only the first match counts.

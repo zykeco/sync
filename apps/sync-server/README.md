@@ -51,7 +51,7 @@ The server reads these via `process.env` (and `.env` if present):
 | `PORT`         | `3000`                | HTTP listen port.                                                                                                                                                                                |
 | `DATABASE_URL` | `file:./data/sync.db` | libsql connection string. Accepts local SQLite (`file:`) or remote libsql/Turso.                                                                                                                 |
 | `READ_SECRET`  | _required_            | Read-only secret: grants `data:read` on the REST data API, and is the password of the MCP consent screen and `client_credentials` grant.                                                         |
-| `WRITE_SECRET` | _required_            | Bearer token for the sync write, delete and wipe endpoints. On the REST data API it holds every scope.                                                                                           |
+| `WRITE_SECRET` | _required_            | Bearer token for the sync write, delete and wipe endpoints. On the REST data API it holds `data:read`.                                                                                           |
 | `PUBLIC_URL`   | _unset_               | Public base URL, e.g. `https://sync.example.com`. Used as the OAuth issuer for MCP discovery + redirect URLs. **Set this when running behind a TLS-terminating reverse proxy** (see MCP server). |
 
 `zyke-sync-startup` generates 32-byte hex values for both secrets if they're missing, writes the file with mode `0600`, and leaves existing values alone on subsequent runs. It only fills in `PORT`, `DATABASE_URL`, `READ_SECRET` and `WRITE_SECRET`: every other line of `.env` (`API_KEYS`, `MCP_*`, comments) is kept as it is.
@@ -137,33 +137,33 @@ is not mounted.
 
 ### Credentials
 
-Send `Authorization: Bearer <secret>`. MCP OAuth tokens are not accepted here.
+Send exactly `Authorization: Bearer <secret>`: one token and nothing after it (the sync routes read the header the same way). MCP OAuth tokens are not accepted here. The self-hosted server has no webhooks, so no credential holds a webhook scope.
 
-| Secret              | Scopes                                  | `keyId` in `/v1/whoami` |
-| ------------------- | --------------------------------------- | ----------------------- |
-| `READ_SECRET`       | `data:read`                             | none                    |
-| `WRITE_SECRET`      | every scope (`data:read`, `webhooks:*`) | none                    |
-| an `API_KEYS` entry | `data:read`                             | the entry's name        |
+| Secret              | Scopes      | `keyId` in `/v1/whoami` |
+| ------------------- | ----------- | ----------------------- |
+| `READ_SECRET`       | `data:read` | none                    |
+| `WRITE_SECRET`      | `data:read` | none                    |
+| an `API_KEYS` entry | `data:read` | the entry's name        |
 
 `API_KEYS` gives each integration its own read-only key, so you can hand one out and revoke it by
 removing its entry (then restart). The keys work only on `/v1/whoami` and `/v1/data/*`: never on
 `/v1/sync` and never on the MCP server. Secrets are compared in constant time and never logged.
 
-| Var                | Default | Purpose                                                                                                                                                                                                                                                   |
-| ------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `REST_API_ENABLED` | `true`  | Set `false` to not mount `/v1/data`, `/v1/whoami` and `/v1/openapi.json` (they answer 404). `/v1/sync`, `/v1/health` and MCP are unaffected.                                                                                                              |
-| `API_KEYS`         | _empty_ | Extra read-only keys: `name:secret` pairs, comma separated. Names are 1 to 64 of `A-Z a-z 0-9 _ . -` and unique; each secret is at least 32 characters, unique, and differs from `READ_SECRET` and `WRITE_SECRET`. The server refuses to start otherwise. |
+| Var                | Default | Purpose                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `REST_API_ENABLED` | `true`  | `true` or `false` (any case; unset or empty means `true`). `false` leaves `/v1/data`, `/v1/whoami` and `/v1/openapi.json` unmounted (they answer 404); `/v1/sync`, `/v1/health` and MCP are unaffected. Any other value stops the server at startup.                                                                                                             |
+| `API_KEYS`         | _empty_ | Extra read-only keys: `name:secret` pairs, comma separated. Names are 1 to 64 of `A-Z a-z 0-9 _ . -` and unique; each secret is one bearer token (`A-Z a-z 0-9 - . _ ~ + /`, optionally ending in `=`, no spaces), at least 32 characters, unique, and differs from `READ_SECRET`, `WRITE_SECRET` and `MCP_TOKEN_SECRET`. The server refuses to start otherwise. |
 
 ```bash
-# .env: generate each secret with `openssl rand -hex 32`
-API_KEYS=grafana:<64 hex characters>,backup-check:<64 hex characters>
+# Generate one secret per key, then put the pairs into .env as API_KEYS=name:secret,name:secret
+echo "API_KEYS=grafana:$(openssl rand -hex 32),backup-check:$(openssl rand -hex 32)" >> .env
 ```
 
 ### Verify it
 
 ```bash
 HOST=https://sync.example.com
-KEY=<an API_KEYS secret, or READ_SECRET>
+KEY='paste an API_KEYS secret or READ_SECRET here'
 
 # The API is mounted (no credential needed):
 curl -s $HOST/v1/openapi.json | head -c 200
