@@ -10,16 +10,27 @@ import {
   CHANGE_FEED_WIPE_END,
 } from '@zykeco/server-core';
 import type { RecordId, RecordWrite } from '@zykeco/sync-protocol';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 
 import {
   apiErrorResponse,
+  buildDataWipedDelivery,
   createDataRoutes,
+  createMemoryWebhookStore,
+  createWebhookEngine,
+  createWebhookRoutes,
   DATA_API_INDEXES,
+  newWebhookEndpoint,
   type Principal,
   type Scope,
+  type WebhookEventType,
 } from '../src/index.js';
-import type { ConformanceHarness } from '../src/conformance/index.js';
+import type {
+  ConformanceHarness,
+  ConformanceSentRequest,
+  ConformanceWebhooks,
+} from '../src/conformance/index.js';
+import type { Collection } from '@zykeco/sync-protocol';
 
 /**
  * The `records` table as both servers create it (blob id: no affinity), with
@@ -90,6 +101,8 @@ export async function pushRecords(client: Client, collection: string, rows: Reco
 
 interface ServerOptions {
   server?: 'zyke-cloud' | 'self-hosted';
+  /** Mounts the webhook routes: endpoints managed through the API or configured as from the environment. */
+  webhooks?: 'api' | 'environment';
 }
 
 /** The data API mounted on a plain Hono app, with tokens minted per scope set. */
@@ -99,24 +112,89 @@ export async function createConformanceHarness(
   const store = await createTestStore();
   const tokens = new Map<string, readonly Scope[]>();
   const app = new Hono();
+  const authorize = (c: Context, scope: Scope | null) => {
+    const header = c.req.header('authorization') ?? '';
+    const scopes = tokens.get(header.replace(/^Bearer /, ''));
+    if (!scopes) return apiErrorResponse(401, 'unauthorized', 'a valid bearer token is required');
+    if (scope !== null && !scopes.includes(scope)) {
+      return apiErrorResponse(403, 'insufficient_scope', `this endpoint needs ${scope}`);
+    }
+    return { scopes, keyId: 'test-key' } satisfies Principal;
+  };
   app.route(
     '/',
     createDataRoutes<Principal>({
       server: options.server ?? 'self-hosted',
-      authorize(c, scope) {
-        const header = c.req.header('authorization') ?? '';
-        const scopes = tokens.get(header.replace(/^Bearer /, ''));
-        if (!scopes)
-          return apiErrorResponse(401, 'unauthorized', 'a valid bearer token is required');
-        if (scope !== null && !scopes.includes(scope)) {
-          return apiErrorResponse(403, 'insufficient_scope', `this endpoint needs ${scope}`);
-        }
-        return { scopes, keyId: 'test-key' };
-      },
+      authorize,
       openStore: () => store.client,
+      openApiWebhooks: options.webhooks !== undefined,
     }),
   );
   app.get('/v1/health', (c) => c.text('ok'));
+
+  // Webhooks: the reference store, a captured transport and a driven clock.
+  let clock = Date.UTC(2026, 11, 1);
+  let status = 200;
+  const sent: ConformanceSentRequest[] = [];
+  const memory = createMemoryWebhookStore();
+  const engine = createWebhookEngine({
+    store: memory.store,
+    openRecords: () => store.client,
+    now: () => clock,
+    fetch: (async (url: string, init: RequestInit) => {
+      sent.push({
+        url,
+        headers: { ...(init.headers as Record<string, string>) },
+        body: String(init.body),
+      });
+      return new Response('', { status });
+    }) as typeof fetch,
+  });
+  let webhooks: ConformanceWebhooks | undefined;
+  if (options.webhooks) {
+    const managed = options.webhooks === 'api';
+    app.route(
+      '/',
+      createWebhookRoutes<Principal>({
+        authorize,
+        open: () => ({
+          store: memory.store,
+          engine,
+          ...(managed ? { management: memory.management } : {}),
+        }),
+        now: () => clock,
+      }),
+    );
+    webhooks = {
+      managedBy: options.webhooks,
+      async configure(config) {
+        const id = `env${memory.deliveries().length}${Math.random().toString(36).slice(2, 6)}`;
+        const endpoint = newWebhookEndpoint({
+          id,
+          fields: {
+            url: config.url,
+            includeRecords: config.includeRecords ?? false,
+            collections: (config.collections as Collection[] | undefined) ?? null,
+            events: (config.events as WebhookEventType[] | undefined) ?? null,
+          },
+          secret: config.secret,
+          now: clock,
+        });
+        memory.addEndpoint(endpoint, await engine.headCursor());
+        return id;
+      },
+      sent: () => sent,
+      respondWith(next) {
+        status = next;
+      },
+      async tick() {
+        await engine.tick();
+      },
+      advance(ms) {
+        clock += ms;
+      },
+    };
+  }
 
   return {
     request: async (path, init) => app.request(path, init),
@@ -125,7 +203,8 @@ export async function createConformanceHarness(
       tokens.set(token, [...scopes]);
       return token;
     },
-    push: (collection, rows) => pushRecords(store.client, collection, rows),
+    // Sync writes run in the owner's send gate, as the webhook contract requires.
+    push: (collection, rows) => engine.exclusive(() => pushRecords(store.client, collection, rows)),
     async remove(collection, ids) {
       await store.client.batch(
         ids.map((id) => ({
@@ -136,10 +215,18 @@ export async function createConformanceHarness(
       );
     },
     async wipe() {
-      await store.client.batch(
-        [...CHANGE_FEED_WIPE_BEGIN, 'DELETE FROM records', ...CHANGE_FEED_WIPE_END],
-        'write',
-      );
+      // The store wipe and the webhook purge, in the gate (self-hosted: one batch).
+      await engine.exclusive(async () => {
+        await store.client.batch(
+          [...CHANGE_FEED_WIPE_BEGIN, 'DELETE FROM records', ...CHANGE_FEED_WIPE_END],
+          'write',
+        );
+        const wipeId = `w${clock}`;
+        const wiped = (await memory.store.listEndpoints())
+          .map((endpoint) => buildDataWipedDelivery({ endpoint, wipeId, now: clock }))
+          .filter((d) => d !== null);
+        await memory.store.purgeForWipe({ wipeId, deliveries: wiped });
+      });
     },
     async pruneTombstones(cutoffMs) {
       await store.client.batch(
@@ -147,6 +234,7 @@ export async function createConformanceHarness(
         'write',
       );
     },
+    ...(webhooks ? { webhooks } : {}),
     async close() {
       store.close();
     },

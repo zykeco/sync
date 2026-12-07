@@ -12,6 +12,7 @@ export const API_ERROR_CODES = [
   'managed_by_environment',
   'cursor_expired',
   'delivery_expired',
+  'limit_exceeded',
   'account_deleting',
   'data_deleting',
   'rate_limited',

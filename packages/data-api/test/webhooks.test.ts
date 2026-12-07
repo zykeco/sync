@@ -7,10 +7,15 @@ import {
   CHANGE_FEED_WIPE_END,
 } from '@zykeco/server-core';
 import type { RecordWrite } from '@zykeco/sync-protocol';
+import { Hono } from 'hono';
 
 import {
+  applyEndpointPatch,
   AUTO_DISABLE_AFTER_MS,
   buildDataWipedDelivery,
+  buildTestDelivery,
+  changeNeedsDataRead,
+  createWebhookRoutes,
   createMemoryWebhookStore,
   createWebhookEngine,
   DELIVERY_SCHEDULE_MS,
@@ -22,6 +27,7 @@ import {
   signWebhookPayload,
   verifyWebhook,
   webhookHeaders,
+  type Scope,
   type WebhookEndpoint,
   type WebhookEngineDeps,
 } from '../src/index.js';
@@ -981,6 +987,274 @@ describe('webhook send safety', () => {
       assert.deepEqual(await t.engine.deliverDue(), []);
       held = false;
       assert.equal((await t.engine.deliverDue())[0]!.outcome, 'succeeded');
+    } finally {
+      t.close();
+    }
+  });
+});
+
+describe('webhook endpoint changes', () => {
+  /** Applies a PATCH the way the route does: in the gate, through the management store. */
+  async function patch(
+    t: Awaited<ReturnType<typeof setup>>,
+    changes: Parameters<typeof applyEndpointPatch>[1],
+  ) {
+    return t.engine.exclusive(async () => {
+      const current = (await t.memory.store.getEndpoint('ep1'))!;
+      const { next, configChanged } = applyEndpointPatch(current, changes, t.now());
+      assert.ok(await t.memory.management.replaceEndpoint(next, current.configRevision));
+      return { next, configChanged };
+    });
+  }
+
+  it('builds a queued full-record range again, thin, for a new URL; the old body is never sent', async () => {
+    const t = await setup({
+      endpoint: { includeRecords: true },
+      respond: () => new Response('', { status: 500 }),
+    });
+    try {
+      await t.push('activities', [rec('a1', { startedAtUtc: T0, note: 'private' })]);
+      await t.engine.tick(); // fails, waits for its retry
+      const [queued] = t.memory.deliveries();
+      assert.equal(queued!.holdsRecords, true);
+      const queuedCursor = (JSON.parse(queued!.body!) as SentEvent).data.cursor;
+
+      const { next, configChanged } = await patch(t, {
+        url: 'https://new.example/hook',
+        includeRecords: false,
+      });
+      assert.equal(configChanged, true);
+      assert.equal(next.configRevision, 2);
+      const old = t.memory.deliveries().find((d) => d.id === queued!.id)!;
+      assert.equal(old.status, 'cancelled');
+      assert.equal(old.body, null);
+      assert.equal((await t.memory.store.getCursor('ep1'))!.seq, queued!.cursorFrom);
+
+      t.setResponder(() => new Response('ok'));
+      t.sent.length = 0;
+      t.advance(DELIVERY_SCHEDULE_MS[1]!);
+      await t.engine.tick();
+      assert.equal(t.sent.length, 1);
+      assert.equal(t.sent[0]!.url, 'https://new.example/hook');
+      const [event] = t.bodies();
+      assert.equal(event!.type, 'records.changed');
+      assert.deepEqual(event!.data.upserted, ['a1']);
+      assert.equal(event!.data.records, undefined);
+      assert.deepEqual(event!.data.cursor, queuedCursor, 'the same range, built again');
+      assert.ok(!t.sent[0]!.body.includes('private'));
+    } finally {
+      t.close();
+    }
+  });
+
+  it('keeps data.wiped across a change while subscribed, and drops it once unsubscribed', async () => {
+    const t = await setup({ respond: () => new Response('', { status: 500 }) });
+    try {
+      const queueWipe = async (wipeId: string) => {
+        const endpoint = (await t.memory.store.getEndpoint('ep1'))!;
+        const wiped = buildDataWipedDelivery({ endpoint, wipeId, now: t.now() })!;
+        await t.engine.exclusive(() =>
+          t.memory.store.purgeForWipe({ wipeId, deliveries: [wiped] }),
+        );
+        return wiped.id;
+      };
+      const first = await queueWipe('w1');
+      await patch(t, { url: 'https://new.example/hook' });
+      const kept = t.memory.deliveries().find((d) => d.id === first)!;
+      assert.equal(kept.status, 'pending');
+      assert.equal(kept.endpointRevision, 2);
+      t.setResponder(() => new Response('ok'));
+      await t.engine.deliverDue();
+      assert.equal(t.sent.at(-1)!.url, 'https://new.example/hook');
+      assert.equal(t.bodies().at(-1)!.type, 'data.wiped');
+
+      t.setResponder(() => new Response('', { status: 500 }));
+      const second = await queueWipe('w2');
+      await t.engine.deliverDue();
+      await patch(t, { events: ['records.changed'] });
+      const dropped = t.memory.deliveries().find((d) => d.id === second)!;
+      assert.equal(dropped.status, 'cancelled');
+      assert.equal(dropped.body, null);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('keeps the revision for the description, disabling and re-enabling, and clears the failure streak', async () => {
+    const t = await setup({
+      endpoint: { enabled: false, disabledReason: 'failing', failingSince: T0 - 6 * DAY },
+    });
+    try {
+      const { next, configChanged } = await patch(t, { description: 'n8n', enabled: true });
+      assert.equal(configChanged, false);
+      assert.equal(next.configRevision, 1);
+      assert.equal(next.enabled, true);
+      assert.equal(next.disabledReason, null);
+      assert.equal(next.failingSince, null);
+      const off = await patch(t, { enabled: false });
+      assert.equal(off.next.disabledReason, 'user');
+      assert.equal(off.configChanged, false);
+      // The same lists in another order are no change.
+      await patch(t, { collections: ['sleep_sessions', 'activities'] });
+      const same = await patch(t, { collections: ['activities', 'sleep_sessions', 'activities'] });
+      assert.equal(same.configChanged, false);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('asks for data:read only where a change reaches health data', () => {
+    const thin = { includeRecords: false } as WebhookEndpoint;
+    const full = { includeRecords: true } as WebhookEndpoint;
+    assert.equal(changeNeedsDataRead(full, { created: true }), true);
+    assert.equal(changeNeedsDataRead(thin, { created: true }), false);
+    assert.equal(changeNeedsDataRead(full, { patch: { url: 'https://x.example' } }), true);
+    assert.equal(changeNeedsDataRead(full, { patch: { enabled: true } }), true);
+    assert.equal(changeNeedsDataRead(full, { patch: { events: ['data.wiped'] } }), true);
+    assert.equal(changeNeedsDataRead(full, { patch: { enabled: false } }), false);
+    assert.equal(changeNeedsDataRead(full, { patch: { description: 'x' } }), false);
+    assert.equal(changeNeedsDataRead(thin, { patch: { url: 'https://x.example' } }), false);
+  });
+
+  it('sends a test once, also to a disabled endpoint, without touching why it is disabled', async () => {
+    const t = await setup({
+      endpoint: { enabled: false, disabledReason: 'user', failingSince: T0 - 6 * DAY },
+      respond: () => new Response('', { status: 503 }),
+    });
+    try {
+      const endpoint = (await t.memory.store.getEndpoint('ep1'))!;
+      const d = buildTestDelivery({ endpoint, now: t.now() });
+      assert.ok(await t.memory.store.queueDelivery(d));
+      const result = await t.engine.attempt(d.id);
+      assert.equal(result.outcome, 'failed');
+      assert.equal(result.delivery!.nextAttemptAt, null);
+      assert.equal(t.sent.length, 1);
+      const after = (await t.memory.store.getEndpoint('ep1'))!;
+      assert.equal(after.enabled, false);
+      assert.equal(after.disabledReason, 'user');
+      assert.equal(
+        await t.memory.store.queueDelivery({ ...d, id: 'msg_x', endpointRevision: 9 }),
+        false,
+      );
+    } finally {
+      t.close();
+    }
+  });
+
+  it('requeues a delivery only while it can still be sent, keeping its attempt count', async () => {
+    const t = await setup({ respond: () => new Response('', { status: 500 }) });
+    try {
+      await t.push('activities', [rec('a1', { startedAtUtc: T0 })]);
+      await t.engine.tick();
+      const [d] = t.memory.deliveries();
+      t.advance(DAY);
+      assert.ok(await t.memory.store.requeueDelivery(d!.id, { expectedRevision: 1, now: t.now() }));
+      assert.equal((await t.memory.store.getDelivery(d!.id))!.nextAttemptAt, t.now());
+      assert.equal((await t.memory.store.getDelivery(d!.id))!.attempts, 1);
+      assert.equal(
+        await t.memory.store.requeueDelivery(d!.id, { expectedRevision: 2, now: t.now() }),
+        false,
+      );
+      await t.memory.store.cancelDelivery(d!.id, 'test');
+      assert.equal(
+        await t.memory.store.requeueDelivery(d!.id, { expectedRevision: 1, now: t.now() }),
+        false,
+      );
+    } finally {
+      t.close();
+    }
+  });
+
+  it('pages the delivery log newest first', async () => {
+    const t = await setup();
+    try {
+      for (const id of ['a1', 'a2', 'a3']) {
+        await t.push('activities', [rec(id, { startedAtUtc: T0 })]);
+        await t.engine.tick();
+        t.advance(1000);
+      }
+      const first = await t.memory.store.listDeliveries('ep1', { limit: 2 });
+      assert.equal(first.deliveries.length, 2);
+      assert.ok(first.deliveries[0]!.createdAt > first.deliveries[1]!.createdAt);
+      const second = await t.memory.store.listDeliveries('ep1', { limit: 2, after: first.next });
+      assert.equal(second.deliveries.length, 1);
+      assert.equal(second.next, null);
+    } finally {
+      t.close();
+    }
+  });
+});
+
+describe('webhook routes', () => {
+  it('never sends one delivery twice when a test and a tick attempt at once', async () => {
+    let notified = 0;
+    const t = await setup({
+      endpoint: { failingSince: T0 - AUTO_DISABLE_AFTER_MS },
+      respond: async () => {
+        await new Promise((r) => setTimeout(r, 20));
+        return new Response('', { status: 500 });
+      },
+      engine: { onEndpointDisabled: () => void notified++ },
+    });
+    try {
+      await t.push('activities', [rec('a1', { startedAtUtc: T0 })]);
+      await t.engine.dispatch();
+      const endpoint = (await t.memory.store.getEndpoint('ep1'))!;
+      const test = buildTestDelivery({ endpoint, now: t.now() });
+      assert.ok(await t.memory.store.queueDelivery(test));
+      // The route's attempt is still waiting for its answer when the tick selects the test too.
+      await Promise.all([t.engine.attempt(test.id), t.engine.tick()]);
+      const ids = t.sent.map((r) => r.headers['webhook-id']);
+      assert.equal(new Set(ids).size, ids.length, `sent twice: ${ids.join(', ')}`);
+      assert.equal(notified, 1);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('answers the secret even when the creation notice fails, and checks the scope before the URL', async () => {
+    const t = await setup();
+    try {
+      const errors: unknown[] = [];
+      const checked: string[] = [];
+      const app = new Hono();
+      app.route(
+        '/',
+        createWebhookRoutes({
+          authorize: (c) => ({
+            scopes: (c.req.header('x-scopes') ?? '').split(',') as Scope[],
+          }),
+          open: () => ({
+            store: t.memory.store,
+            engine: t.engine,
+            management: t.memory.management,
+          }),
+          validateUrl: (url) => void checked.push(url),
+          onEndpointCreated: () => {
+            throw new Error('mail down');
+          },
+          onError: (err) => void errors.push(err),
+        }),
+      );
+      const create = (scopes: string, body: unknown) =>
+        app.request('/v1/webhooks', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-scopes': scopes },
+          body: JSON.stringify(body),
+        });
+
+      const res = await create('webhooks:write', { url: 'https://a.example/hook' });
+      const body = (await res.json()) as { data: { secret: string } };
+      assert.equal(res.status, 201);
+      assert.match(body.data.secret, /^whsec_/);
+      assert.equal(errors.length, 1);
+
+      const refused = await create('webhooks:write', {
+        url: 'https://internal.example/hook',
+        includeRecords: true,
+      });
+      assert.equal(refused.status, 403);
+      assert.deepEqual(checked, ['https://a.example/hook'], 'the URL was never looked at');
     } finally {
       t.close();
     }

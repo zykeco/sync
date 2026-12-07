@@ -4,6 +4,13 @@ export * from './sql.js';
 export * from './cursor.js';
 export { createDataRoutes, dataRouteTable, PRINCIPAL_KEY } from './routes/data.js';
 export type { DataRoutesDeps, DataRoute, QueryParam } from './routes/data.js';
+export {
+  createWebhookRoutes,
+  deliveryView,
+  endpointView,
+  webhookRouteTable,
+} from './routes/webhooks.js';
+export type { WebhookOwner, WebhookRoute, WebhookRoutesDeps } from './routes/webhooks.js';
 export { buildOpenApiDocument, DATA_API_VERSION } from './openapi.js';
 export * as schemas from './schemas/index.js';
 
@@ -24,6 +31,7 @@ export { createTimezoneResolver, type TimezoneResolver } from './read/timezones.
 export * from './webhooks/model.js';
 export * from './webhooks/signing.js';
 export * from './webhooks/events.js';
+export * from './webhooks/endpoints.js';
 export {
   AUTO_DISABLE_AFTER_MS,
   createWebhookEngine,
