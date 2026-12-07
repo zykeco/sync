@@ -525,19 +525,20 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
 
     'post /v1/webhooks/:id/test': async ({ c, principal, owner }) => {
       const id = c.req.param('id')!;
-      const delivery = await owner.engine.exclusive(async () => {
+      // Queued only: the server's delivery worker sends it, so the request neither sends nor
+      // awaits its own delivery. The answer is built in the gate, like the retry's: no attempt
+      // can finish and no endpoint change can delete the row before it, so it is always the
+      // accepted, pending delivery.
+      const view = await owner.engine.exclusive(async () => {
         const endpoint = await endpointOr404(owner, id);
         const d = buildTestDelivery({ endpoint, now: now() });
         if (!(await owner.store.queueDelivery(d))) throw notFound('no such webhook endpoint');
-        return d;
+        const queued = await owner.store.getDelivery(d.id);
+        if (!queued) throw notFound('no such webhook endpoint');
+        // A test names no score: nothing to hide.
+        return deliveryView(queued, { bodies: await showBodies(c, principal), scoreHidden: false });
       });
-      // Queued only: the server's delivery worker sends it, so a request never waits for (or
-      // multiplies) outgoing traffic.
-      const queued = await owner.store.getDelivery(delivery.id);
-      if (!queued) throw notFound('no such webhook endpoint');
-      // A test names no score: nothing to hide.
-      const show = { bodies: await showBodies(c, principal), scoreHidden: false };
-      return c.json({ data: deliveryView(queued, show) }, 202, NO_STORE);
+      return c.json({ data: view }, 202, NO_STORE);
     },
 
     'get /v1/webhooks/:id/deliveries': async ({ c, principal, owner, query }) => {
