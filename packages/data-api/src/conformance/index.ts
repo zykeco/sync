@@ -1184,18 +1184,21 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
     );
 
     it(
-      'sends a test on request and retries a failed delivery until it is gone',
+      'queues a test on request and retries a failed delivery until it is gone',
       withWebhooks(async (s) => {
         const w = s.h.webhooks!;
         const full = (await s.h.token(['data:read', 'webhooks:read', 'webhooks:write']))!;
         const writeOnly = await s.h.token(['webhooks:write']);
         const thin = await endpoint(s, { url: 'https://thin.example/hook' });
 
+        const sentBefore = w.sent().length;
         const test = await call(s, 'POST', `/v1/webhooks/${thin.id}/test`, full);
         const tested = (await test.json()) as { data: Record<string, unknown> };
-        assert.equal(test.status, 200, JSON.stringify(tested));
+        assert.equal(test.status, 202, JSON.stringify(tested));
         assert.equal(tested.data.eventType, 'webhook.test');
-        assert.equal(tested.data.status, 'succeeded');
+        assert.equal(tested.data.status, 'pending');
+        assert.equal(w.sent().length, sentBefore, 'a test is queued, not sent within the request');
+        await w.tick();
         const testEvent = events(s).at(-1)!;
         assert.equal(testEvent.event.type, 'webhook.test');
         assert.ok(signedWith(testEvent, thin.secret));

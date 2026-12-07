@@ -193,13 +193,13 @@ export function webhookRouteTable(): WebhookRoute[] {
     {
       method: 'post',
       path: '/v1/webhooks/:id/test',
-      summary: 'Send a test event',
+      summary: 'Queue a test event',
       description:
-        'Sends `webhook.test` now (also to a disabled endpoint) and answers the delivery after its one attempt.',
+        'Queues `webhook.test` (also for a disabled endpoint) and answers the pending delivery. The delivery worker sends it like every other delivery, never inside this request; read its outcome from the delivery log.',
       scope: 'webhooks:write',
       pathParams: [ID],
       query: [],
-      status: 200,
+      status: 202,
       response: S.Single(S.WebhookDelivery),
       errors: COMMON_ERRORS,
     },
@@ -525,18 +525,20 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
 
     'post /v1/webhooks/:id/test': async ({ c, principal, owner }) => {
       const id = c.req.param('id')!;
-      const delivery = await owner.engine.exclusive(async () => {
+      // Queued only: the server's delivery worker sends it, so the request neither sends nor
+      // awaits its own delivery. The answer is built in the gate, like the retry's: no attempt
+      // can finish and no endpoint change can delete the row before it, so it is always the
+      // accepted, pending delivery.
+      const view = await owner.engine.exclusive(async () => {
         const endpoint = await endpointOr404(owner, id);
         const d = buildTestDelivery({ endpoint, now: now() });
         if (!(await owner.store.queueDelivery(d))) throw notFound('no such webhook endpoint');
-        return d;
+        const queued = await owner.store.getDelivery(d.id);
+        if (!queued) throw notFound('no such webhook endpoint');
+        // A test names no score: nothing to hide.
+        return deliveryView(queued, { bodies: await showBodies(c, principal), scoreHidden: false });
       });
-      const result = await owner.engine.attempt(delivery.id);
-      const after = result.delivery ?? (await owner.store.getDelivery(delivery.id));
-      if (!after) throw notFound('no such webhook endpoint');
-      // A test names no score: nothing to hide.
-      const show = { bodies: await showBodies(c, principal), scoreHidden: false };
-      return c.json({ data: deliveryView(after, show) }, 200, NO_STORE);
+      return c.json({ data: view }, 202, NO_STORE);
     },
 
     'get /v1/webhooks/:id/deliveries': async ({ c, principal, owner, query }) => {

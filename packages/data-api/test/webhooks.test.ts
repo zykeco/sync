@@ -30,6 +30,7 @@ import {
   type Scope,
   type WebhookEndpoint,
   type WebhookEngineDeps,
+  type WebhookStore,
 } from '../src/index.js';
 import { createTestStore, pushRecords, type TestStore } from './harness.js';
 
@@ -1391,12 +1392,14 @@ describe('webhook routes', () => {
           now: t.now,
         }),
       );
-      const tested = (await (
-        await app.request('/v1/webhooks/ep1/test', { method: 'POST' })
-      ).json()) as {
-        data: { id: string; status: string };
-      };
-      assert.equal(tested.data.status, 'failed');
+      const test = await app.request('/v1/webhooks/ep1/test', { method: 'POST' });
+      const tested = (await test.json()) as { data: { id: string; status: string } };
+      assert.equal(test.status, 202);
+      assert.equal(tested.data.status, 'pending');
+      assert.equal(t.sent.length, 0, 'queued, not sent within the request');
+      await t.engine.tick();
+      assert.equal(t.sent.length, 1);
+      assert.equal((await t.memory.store.getDelivery(tested.data.id))!.status, 'failed');
       t.setResponder(() => new Response('ok'));
       const retry = await app.request(`/v1/webhooks/ep1/deliveries/${tested.data.id}/retry`, {
         method: 'POST',
@@ -1409,6 +1412,48 @@ describe('webhook routes', () => {
       await t.push('activities', [rec('a1', { startedAtUtc: T0 })]);
       await t.engine.tick();
       assert.equal(t.sent.length, 2);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('answers the accepted, pending test even when a tick and a deletion race the answer', async () => {
+    const t = await setup();
+    try {
+      const app = new Hono();
+      let raced: Promise<unknown> | null = null;
+      // Once the test is queued, the next read of it starts a tick and a deletion and gives
+      // them time to finish before the route goes on.
+      const store: WebhookStore = {
+        ...t.memory.store,
+        async getDelivery(id) {
+          const d = await t.memory.store.getDelivery(id);
+          if (raced === null && d?.eventType === 'webhook.test') {
+            raced = Promise.all([
+              t.engine.tick(),
+              app.request('/v1/webhooks/ep1', { method: 'DELETE' }),
+            ]);
+            await new Promise((r) => setTimeout(r, 30));
+            return t.memory.store.getDelivery(id);
+          }
+          return d;
+        },
+      };
+      app.route(
+        '/',
+        createWebhookRoutes({
+          authorize: () => ({ scopes: ['webhooks:write', 'webhooks:read'] as Scope[] }),
+          open: () => ({ store, engine: t.engine, management: t.memory.management }),
+          now: t.now,
+        }),
+      );
+      const test = await app.request('/v1/webhooks/ep1/test', { method: 'POST' });
+      const tested = (await test.json()) as { data: { eventType: string; status: string } };
+      assert.equal(test.status, 202, JSON.stringify(tested));
+      assert.equal(tested.data.eventType, 'webhook.test');
+      assert.equal(tested.data.status, 'pending');
+      assert.ok(raced, 'the race ran');
+      await raced;
     } finally {
       t.close();
     }
