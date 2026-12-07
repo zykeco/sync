@@ -7,7 +7,7 @@ import { listResource, type ListParams } from '../src/read/list.js';
 import { SERVER_INDEXED } from '../src/read/indexes.js';
 import { LIST_RESOURCES } from '../src/read/resources.js';
 import { type SqlClient, type SqlStatement } from '../src/sql.js';
-import { CLOUD_HR_MINUTE_INDEX, createTestStore } from './harness.js';
+import { createTestStore } from './harness.js';
 
 interface Step {
   id: number;
@@ -15,12 +15,8 @@ interface Step {
   detail: string;
 }
 
-async function plan(
-  sql: string,
-  args: unknown[],
-  extraDdl: readonly string[] = [],
-): Promise<Step[]> {
-  const store = await createTestStore(extraDdl);
+async function plan(sql: string, args: unknown[]): Promise<Step[]> {
+  const store = await createTestStore();
   try {
     const result = await store.client.execute({
       sql: `EXPLAIN QUERY PLAN ${sql}`,
@@ -48,6 +44,12 @@ function walksIndexInOrder(steps: Step[], table: string, index: string): boolean
 
 const STATE = { epoch: 0, scoreHidden: false };
 
+/** The sort indexes both servers ship in their own migrations, by collection. */
+const SHIPPED_INDEXES = new Map([
+  ['heart_rate_minute', 'records_hr_minute_idx'],
+  ['activities', 'records_activity_started_idx'],
+]);
+
 /** The rows query a read sends, captured from its snapshot batch (the last statement). */
 async function capturedQuery(read: (client: SqlClient) => Promise<unknown>): Promise<SqlStatement> {
   let captured: SqlStatement | undefined;
@@ -68,8 +70,10 @@ async function capturedQuery(read: (client: SqlClient) => Promise<unknown>): Pro
  * on the id: SQLite's right-part sort works one group of equal keys at a time
  * and stops with the page. A sort of the whole result never passes.
  */
-function readsInIndexOrder(steps: Step[], allowTieSort: boolean): boolean {
-  const read = steps.find((s) => /^(SCAN|SEARCH) records USING (COVERING )?INDEX /.test(s.detail));
+function readsInIndexOrder(steps: Step[], index: string, allowTieSort: boolean): boolean {
+  const read = steps.find((s) =>
+    new RegExp(`^(SCAN|SEARCH) records USING (COVERING )?INDEX ${index}\\b`).test(s.detail),
+  );
   if (!read) return false;
   return !steps.some(
     (s) =>
@@ -118,19 +122,17 @@ describe('query plans', () => {
           const query = await capturedQuery((client) =>
             listResource(client, def, { ...params, cursor }),
           );
-          // Self-hosted has only the shared indexes, Zyke Cloud its minute index too.
-          for (const [server, extra] of [
-            ['self-hosted', []],
-            ['zyke-cloud', [CLOUD_HR_MINUTE_INDEX]],
-          ] as const) {
-            const steps = await plan(query.sql, query.args, extra);
-            const text = `${server} ${def.name} ${order} ${cursor ? 'continuation' : 'first page'}\n${steps
-              .map((s) => `${s.id} ${s.parent} ${s.detail}`)
-              .join('\n')}`;
-            assert.ok(readsInIndexOrder(steps, SERVER_INDEXED.has(def.collection)), text);
-            // A continuation seeks to its position, it does not walk the pages before it.
-            if (cursor) assert.ok(seeksPastCollection(steps), text);
-          }
+          const steps = await plan(query.sql, query.args);
+          const text = `${def.name} ${order} ${cursor ? 'continuation' : 'first page'}\n${steps
+            .map((s) => `${s.id} ${s.parent} ${s.detail}`)
+            .join('\n')}`;
+          // The shipped schema: a server's own index where it has one, ours elsewhere.
+          const serverIndexed = SERVER_INDEXED.has(def.collection);
+          const index = SHIPPED_INDEXES.get(def.collection) ?? `records_api_${def.collection}_idx`;
+          assert.equal(serverIndexed, SHIPPED_INDEXES.has(def.collection), def.collection);
+          assert.ok(readsInIndexOrder(steps, index, serverIndexed), text);
+          // A continuation seeks to its position, it does not walk the pages before it.
+          if (cursor) assert.ok(seeksPastCollection(steps), text);
         }
       }
     }

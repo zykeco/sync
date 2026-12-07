@@ -2,4 +2,4 @@
 '@zykeco/data-api': patch
 ---
 
-`DATA_API_INDEXES` now also creates the heart rate minute index (`records_api_heart_rate_minute_idx`): the self-hosted server has no minute index of its own, so heart rate pages there sorted the whole window. Only the activities start index, which both servers share, is left to the servers.
+The conformance suite now covers a legacy integer-id Ready Score row (withheld from lists and the change feed while the score is hidden, its deletion emitted, unlike a text-keyed score deletion). `DATA_API_INDEXES` is unchanged: heart rate minutes and activities keep reading through the indexes both servers ship.
