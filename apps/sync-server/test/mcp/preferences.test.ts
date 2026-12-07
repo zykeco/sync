@@ -8,9 +8,8 @@ import type { Db } from '../../src/db/client.js';
 import { createDb } from '../../src/db/client.js';
 import { runMigrations } from '../../src/db/migrate.js';
 import { records } from '../../src/db/schema.js';
-import { createPreferencesResolver } from '../../src/mcp/preferences.js';
+import { createPreferencesResolver, type PreferencesResolver } from '../../src/mcp/preferences.js';
 import { createMcpServer, type JsonRpcResponse } from '../../src/mcp/server.js';
-import { createTimezoneResolver } from '../../src/mcp/timezones.js';
 import { buildTools } from '../../src/mcp/tools.js';
 
 async function fixture() {
@@ -22,7 +21,7 @@ async function fixture() {
 
 function serverFor(db: Db) {
   const preferences = createPreferencesResolver(db);
-  return createMcpServer(buildTools(db, createTimezoneResolver(db), preferences), { preferences });
+  return createMcpServer(buildTools(db), { preferences });
 }
 
 /** Upsert the singleton user_profile record. */
@@ -39,13 +38,19 @@ function putProfile(db: Db, payload: Record<string, unknown>) {
     .onConflictDoUpdate({ target: [records.collection, records.id], set: { payload } });
 }
 
-function putDailyMetric(db: Db, id: number, metricKey: string, value: number) {
+function putDailyMetric(
+  db: Db,
+  id: number,
+  metricKey: string,
+  value: number,
+  isoDate = '2026-08-01',
+) {
   return db.insert(records).values({
     collection: 'daily_metrics',
     id,
     updatedAt: id,
     payloadVersion: 4,
-    payload: { isoDate: '2026-08-01', metricKey, value },
+    payload: { isoDate, metricKey, value },
   });
 }
 
@@ -174,6 +179,62 @@ describe('hidden Ready Score', () => {
         `mode ${mode}`,
       );
     }
+  });
+
+  // The profile changes between the preference read and the tool's own read:
+  // the spy hands out the profile as it was, then writes the other mode. Rows,
+  // page size, guidance and `userPreferences` must all follow one snapshot.
+  describe('when the profile changes between two reads', () => {
+    function flippingServer(db: Db, to: 'hide' | 'numbers') {
+      const real = createPreferencesResolver(db);
+      const spy = {
+        loads: 0,
+        async load() {
+          spy.loads += 1;
+          const before = await real.load();
+          await putProfile(db, { ...PREFS, scoreDisplayMode: to });
+          return before;
+        },
+      } satisfies PreferencesResolver & { loads: number };
+      return { spy, server: createMcpServer(buildTools(db), { preferences: spy }) };
+    }
+
+    async function seed(db: Db, mode: 'hide' | 'numbers') {
+      await putDailyMetric(db, 1, 'ready_score', 67);
+      await putDailyMetric(db, 2, 'steps', 8000);
+      await putDailyMetric(db, 3, 'steps', 7000, '2026-07-31');
+      await putProfile(db, { ...PREFS, scoreDisplayMode: mode });
+    }
+
+    it('keeps a hidden score hidden and the page full', async () => {
+      const db = await fixture();
+      await seed(db, 'hide');
+      const { spy, server } = flippingServer(db, 'numbers');
+
+      const result = await call(server, 'list_daily_metrics', { limit: 2 });
+      assert.deepEqual(
+        result.structuredContent.rows.map((r: { id: number }) => r.id),
+        [2, 3],
+      );
+      assert.equal(result.structuredContent.userPreferences.scoreDisplayMode, 'hide');
+      assert.match(result.content[1].text, /hidden the Ready Score/);
+      assert.equal(spy.loads, 0);
+    });
+
+    it('shows the score the guidance allows', async () => {
+      const db = await fixture();
+      await seed(db, 'numbers');
+      const { spy, server } = flippingServer(db, 'hide');
+
+      const result = await call(server, 'list_daily_metrics', { limit: 2 });
+      assert.deepEqual(
+        result.structuredContent.rows.map((r: { id: number }) => r.id),
+        [1, 2],
+      );
+      assert.equal(result.structuredContent.userPreferences.scoreDisplayMode, 'numbers');
+      assert.match(result.content[1].text, /may be given as their 0-100 value/);
+      assert.equal(spy.loads, 0);
+    });
   });
 
   it('withholds them from the generic query_collection too', async () => {

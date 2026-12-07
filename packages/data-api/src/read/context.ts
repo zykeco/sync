@@ -47,6 +47,33 @@ export interface Snapshot {
 }
 
 /**
+ * The caller's statements read together with what presenting their rows needs:
+ * the profile (preferences, Daily Log definitions) and, when asked for, the
+ * timezone history, all in one read transaction. Needs only the `records`
+ * table, so it also reads a store without the change feed (MCP on Zyke Cloud
+ * reads stores the REST API never opened).
+ */
+export async function readInContext(
+  client: SqlClient,
+  statements: readonly SqlStatement[],
+  options: { timezones?: boolean } = {},
+): Promise<{ ctx: ReadContext; results: SqlRow[][] }> {
+  const head = [PROFILE_STATEMENT, ...(options.timezones ? [TIMEZONES_STATEMENT] : [])];
+  const results = await client.batch([...head, ...statements], 'read');
+  const profile = rowsOf(results[0])[0];
+  const prefs = preferencesOf(profile);
+  return {
+    ctx: {
+      prefs,
+      profile,
+      tz: createTimezoneResolver(options.timezones ? rowsOf(results[1]) : []),
+      scoreHidden: hidesReadyScore(prefs),
+    },
+    results: results.slice(head.length).map(rowsOf),
+  };
+}
+
+/**
  * Every read of a request in one read transaction: the profile (preferences,
  * Daily Log definitions), the change feed state, the timezone history when
  * asked for, and the caller's own statements. One snapshot per request is what
@@ -58,22 +85,6 @@ export async function readSnapshot(
   statements: readonly SqlStatement[],
   options: { timezones?: boolean } = {},
 ): Promise<Snapshot> {
-  const head = [
-    PROFILE_STATEMENT,
-    META_STATEMENT,
-    ...(options.timezones ? [TIMEZONES_STATEMENT] : []),
-  ];
-  const results = await client.batch([...head, ...statements], 'read');
-  const profile = rowsOf(results[0])[0];
-  const prefs = preferencesOf(profile);
-  return {
-    ctx: {
-      prefs,
-      profile,
-      tz: createTimezoneResolver(options.timezones ? rowsOf(results[2]) : []),
-      scoreHidden: hidesReadyScore(prefs),
-    },
-    meta: storeMetaOf(rowsOf(results[1])),
-    results: results.slice(head.length).map(rowsOf),
-  };
+  const { ctx, results } = await readInContext(client, [META_STATEMENT, ...statements], options);
+  return { ctx, meta: storeMetaOf(results[0] ?? []), results: results.slice(1) };
 }

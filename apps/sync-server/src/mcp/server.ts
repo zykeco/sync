@@ -1,5 +1,6 @@
 import { Value } from '@sinclair/typebox/value';
 import type { TSchema } from '@sinclair/typebox';
+import { isMcpRead } from '@zykeco/data-api';
 import {
   hasUserPreferences,
   renderPreferenceInstructions,
@@ -132,13 +133,22 @@ export function createMcpServer(
           // built once in `mcpRoutes()` and outlives every request, so anything
           // cached here would be pinned to whatever was true at boot.
           //
-          // `load()` always resolves — an unsynced or legacy profile comes back
-          // as all-nulls — so gate on `hasUserPreferences` rather than on the
-          // resolver being present. Attaching an all-null object would tell a
+          // A read-layer tool answers with the preferences its own read
+          // transaction saw, the same ones its SQL withheld a hidden score
+          // under. Those drive the filter, the guidance and `userPreferences`;
+          // a second read here could see a profile written in between and
+          // leave the rows under one score mode and the guidance under
+          // another. Any other handler falls back to a read of its own.
+          //
+          // The preferences always resolve (an unsynced or legacy profile comes
+          // back as all-nulls), so gate on `hasUserPreferences` rather than on
+          // their being present. Attaching an all-null object would tell a
           // client "preferences: none of them" instead of staying silent.
-          const loaded = await preferences?.load();
+          const output = await tool.handler(args);
+          const read = isMcpRead(output) ? output : null;
+          const raw = read ? read.result : output;
+          const loaded = preferences && (read ? read.preferences : await preferences.load());
           const prefs = loaded && hasUserPreferences(loaded) ? loaded : null;
-          const raw = await tool.handler(args);
           const result = prefs ? withoutHiddenScores(raw, prefs) : raw;
           const guidance = prefs ? renderPreferenceInstructions(prefs) : '';
 

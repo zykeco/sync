@@ -91,7 +91,7 @@ type DefinitionIndex = ReturnType<typeof createLogDefinitionIndex>;
 const definitionIndexes = new WeakMap<ReadContext, DefinitionIndex>();
 
 /** The user's Daily Log definitions, indexed once per request rather than once per row. */
-function definitionIndex(ctx: ReadContext): DefinitionIndex {
+export function definitionIndex(ctx: ReadContext): DefinitionIndex {
   let index = definitionIndexes.get(ctx);
   if (!index) {
     index = createLogDefinitionIndex(readLogDefinitions(parseJsonColumn(ctx.profile?.payload)));

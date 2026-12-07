@@ -14,7 +14,6 @@ import {
 import { createPreferencesResolver } from '../mcp/preferences.js';
 import { createMcpServer, type McpServer } from '../mcp/server.js';
 import { buildTools } from '../mcp/tools.js';
-import { createTimezoneResolver } from '../mcp/timezones.js';
 import type { Db } from '../db/client.js';
 
 export interface McpDeps {
@@ -85,9 +84,8 @@ function resourceMetadata(issuer: string): Record<string, unknown> {
  */
 export function mcpRoutes(deps: McpDeps): McpAppRoutes {
   const { db, env, mcp } = deps;
-  const tz = createTimezoneResolver(db);
   const preferences = createPreferencesResolver(db);
-  const server: McpServer = createMcpServer(buildTools(db, tz, preferences), { preferences });
+  const server: McpServer = createMcpServer(buildTools(db), { preferences });
   const store = deps.authStore ?? createAuthStore();
   store.bootstrap(mcp.clientId);
 
