@@ -1,6 +1,6 @@
 {
   "name": "@zykeco/sync-protocol",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "description": "TypeBox schemas and shared types for the Zyke sync wire protocol.",
   "keywords": [
     "zyke",

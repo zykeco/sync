@@ -1,5 +1,12 @@
 # @zykeco/server-core
 
+## 0.19.0
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @zykeco/sync-protocol@0.19.0
+
 ## 0.18.0
 
 ### Patch Changes
