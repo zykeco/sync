@@ -1,5 +1,12 @@
 # @zykeco/sync-client
 
+## 0.18.0
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @zykeco/sync-protocol@0.18.0
+
 ## 0.17.0
 
 ### Minor Changes
