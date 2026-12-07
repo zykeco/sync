@@ -1,5 +1,19 @@
 # @zykeco/data-api
 
+## 0.18.0
+
+### Minor Changes
+
+- [#48](https://github.com/zykeco/sync/pull/48) [`bf0f51f`](https://github.com/zykeco/sync/commit/bf0f51f75a67b71275d64c42cc4e2e3dd0ad60d7) Thanks [@ps73](https://github.com/ps73)! - Add the webhook management routes (`createWebhookRoutes`, `/v1/webhooks`): list, create, update, delete, rotate the secret, send a test, read the delivery log and retry a delivery, with the plan's scope rules for health data. Configuration changes cancel the deliveries queued under the old configuration and rebuild their range (`WebhookManagementStore.replaceEndpoint`). A server without a management store answers `405 managed_by_environment` to endpoint writes. The OpenAPI document lists the routes and the event bodies (top-level `webhooks`), and the conformance suite gains the webhook cases (`ConformanceHarness.webhooks`).
+
+- [#46](https://github.com/zykeco/sync/pull/46) [`1619cff`](https://github.com/zykeco/sync/commit/1619cff1bfb352f21ab10e2dde5b503f78f7c09a) Thanks [@ps73](https://github.com/ps73)! - Webhook core: Standard Webhooks signing and verification (`webhookHeaders`, `verifyWebhook`, `generateWebhookSecret`), the events (`records.changed`, `data.wiped`, `data.resync_required`, `webhook.test`) and their builders, the `WebhookStore` contract with an in-memory reference implementation, and `createWebhookEngine()`: dispatch from the change feed with a compare-and-swap commit, attempts on the retry schedule, epoch and revision checks before every attempt, and auto-disable after 5 days of failures.
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @zykeco/sync-protocol@0.18.0
+  - @zykeco/server-core@0.18.0
+
 ## 0.17.0
 
 ### Minor Changes
