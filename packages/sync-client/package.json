@@ -10,14 +10,14 @@
   ],
   "license": "AGPL-3.0-or-later",
   "author": "P2LS9K GmbH <office@p2ls9k.com>",
-  "homepage": "https://github.com/zykeco/zyke-sync#readme",
+  "homepage": "https://github.com/zykeco/sync#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/zykeco/zyke-sync.git",
+    "url": "git+https://github.com/zykeco/sync.git",
     "directory": "packages/sync-client"
   },
   "bugs": {
-    "url": "https://github.com/zykeco/zyke-sync/issues"
+    "url": "https://github.com/zykeco/sync/issues"
   },
   "type": "module",
   "main": "./dist/index.js",
