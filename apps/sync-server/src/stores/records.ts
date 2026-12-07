@@ -1,4 +1,8 @@
-import type { RecordsStore } from '@zykeco/server-core';
+import {
+  CHANGE_FEED_WIPE_BEGIN,
+  CHANGE_FEED_WIPE_END,
+  type RecordsStore,
+} from '@zykeco/server-core';
 import type { RecordId, RecordWrite } from '@zykeco/sync-protocol';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
@@ -56,8 +60,18 @@ export function createRecordsStore(db: Db): RecordsStore {
     },
 
     async wipeAll(): Promise<number> {
-      const result = await db.delete(records);
-      return result.rowsAffected;
+      // One write batch with the change feed's wipe statements: no tombstone per
+      // deleted row, the old tombstones cleared, and a new epoch, so a reader
+      // holding a cursor from before the wipe knows to start over. A batch, not
+      // an interactive transaction: for a local `file:` database libsql detaches
+      // the connection for an interactive transaction (an in-memory store would
+      // continue on a fresh empty database, and a concurrent write would fail
+      // with SQLITE_BUSY instead of waiting).
+      const results = await db.$client.batch(
+        [...CHANGE_FEED_WIPE_BEGIN, 'DELETE FROM records', ...CHANGE_FEED_WIPE_END],
+        'write',
+      );
+      return results[CHANGE_FEED_WIPE_BEGIN.length]?.rowsAffected ?? 0;
     },
   };
 }
