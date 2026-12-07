@@ -4,6 +4,7 @@ import { COLLECTIONS, RECORD_ID_MAX_LENGTH } from '@zykeco/sync-protocol';
 import { API_ERROR_CODES } from '../errors.js';
 import { METRIC_VALUE_TYPES } from '../read/metric-types.js';
 import { SCOPES } from '../scopes.js';
+import { RESYNC_REASONS, WEBHOOK_EVENT_TYPES } from '../webhooks/model.js';
 
 /**
  * TypeBox schemas of every response: the source of `/v1/openapi.json`.
@@ -402,3 +403,174 @@ export const Whoami = Type.Object({
   scopes: Type.Array(Type.Union(SCOPES.map((s) => Type.Literal(s)))),
   keyId: Type.Optional(Nullable(Type.String())),
 });
+
+// Webhooks (`/v1/webhooks` and the events sent to endpoints).
+
+export const WebhookEventTypeName = Type.Union(
+  WEBHOOK_EVENT_TYPES.map((t) => Type.Literal(t)),
+  { description: 'A webhook event type' },
+);
+/** The event types an endpoint can subscribe to; `webhook.test` is sent when asked for. */
+export const SubscribableEventType = Type.Union(
+  WEBHOOK_EVENT_TYPES.filter((t) => t !== 'webhook.test').map((t) => Type.Literal(t)),
+);
+
+export const WebhookEndpoint = Type.Object({
+  id: Type.String(),
+  url: Type.String(),
+  description: Nullable(Type.String()),
+  collections: Nullable(Type.Array(CollectionName, { description: 'null: all collections' })),
+  events: Nullable(Type.Array(SubscribableEventType, { description: 'null: all event types' })),
+  includeRecords: Type.Boolean({
+    description: 'Whether `records.changed` carries the records (health data), up to 100',
+  }),
+  enabled: Type.Boolean(),
+  disabledReason: Nullable(
+    Type.String({ description: '`failing` (after 5 days of failures), `user`, `admin`' }),
+  ),
+  createdAt: UtcMs,
+  updatedAt: UtcMs,
+  lastSuccessAt: Nullable(UtcMs),
+  lastFailureAt: Nullable(UtcMs),
+});
+
+export const CreatedWebhookEndpoint = Type.Intersect([
+  WebhookEndpoint,
+  Type.Object({
+    secret: Type.String({
+      description: 'The signing secret (`whsec_…`), shown only in this answer',
+    }),
+  }),
+]);
+
+export const RotatedSecret = Type.Object({
+  secret: Type.String({ description: 'The new signing secret, shown only in this answer' }),
+  previousValidUntil: Type.Number({
+    description: 'Until then (UTC ms) deliveries are also signed with the previous secret',
+  }),
+});
+
+export const WebhookDelivery = Type.Object({
+  id: Type.String({ description: 'The `webhook-id`; a retry sends the same id and body' }),
+  endpointId: Type.String(),
+  eventType: WebhookEventTypeName,
+  status: Type.Union(['pending', 'succeeded', 'failed', 'cancelled'].map((s) => Type.Literal(s))),
+  attempts: Type.Integer(),
+  holdsRecords: Type.Boolean({ description: 'Whether the body holds records (health data)' }),
+  createdAt: UtcMs,
+  nextAttemptAt: Nullable(UtcMs),
+  lastAttemptAt: Nullable(UtcMs),
+  lastStatusCode: Nullable(Type.Integer()),
+  lastError: Nullable(Type.String()),
+  deliveredAt: Nullable(UtcMs),
+  body: Nullable(
+    Type.Unknown({
+      description:
+        'The event sent (see the `webhooks` section); only with `data:read`, null once purged (7 days, a wipe or a configuration change)',
+    }),
+  ),
+  responseExcerpt: Nullable(
+    Type.String({ description: 'Up to 4 KiB of the last response; only with `data:read`' }),
+  ),
+});
+
+const EndpointFields = {
+  url: Type.String({
+    minLength: 1,
+    maxLength: 2048,
+    description: 'Where events are sent (Zyke Cloud: HTTPS, public addresses only)',
+  }),
+  description: Nullable(Type.String({ maxLength: 500 })),
+  collections: Nullable(
+    Type.Array(CollectionName, { minItems: 1, description: 'Only these collections; null: all' }),
+  ),
+  events: Nullable(
+    Type.Array(SubscribableEventType, { minItems: 1, description: 'Only these events; null: all' }),
+  ),
+  includeRecords: Type.Boolean({
+    description:
+      'Send the records (health data) with `records.changed`: needs `data:read` as well as `webhooks:write`',
+  }),
+};
+
+export const CreateWebhookBody = Type.Object(
+  {
+    url: EndpointFields.url,
+    description: Type.Optional(EndpointFields.description),
+    collections: Type.Optional(EndpointFields.collections),
+    events: Type.Optional(EndpointFields.events),
+    includeRecords: Type.Optional(EndpointFields.includeRecords),
+  },
+  { additionalProperties: false },
+);
+
+export const PatchWebhookBody = Type.Object(
+  {
+    url: Type.Optional(EndpointFields.url),
+    description: Type.Optional(EndpointFields.description),
+    collections: Type.Optional(EndpointFields.collections),
+    events: Type.Optional(EndpointFields.events),
+    includeRecords: Type.Optional(EndpointFields.includeRecords),
+    enabled: Type.Optional(
+      Type.Boolean({
+        description: 'false disables; true re-enables and clears the failure streak',
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+const EventEnvelope = <T extends TSchema>(type: string, data: T, description: string) =>
+  Type.Object(
+    {
+      type: Type.Literal(type),
+      timestamp: Type.String({ format: 'date-time', description: 'When the event was built' }),
+      data,
+    },
+    { description },
+  );
+
+const FeedCursor = Type.String({ description: 'A `/v1/data/changes` cursor' });
+
+/** The bodies sent to endpoints: OpenAPI's top-level `webhooks`. */
+export const WEBHOOK_EVENT_SCHEMAS: Record<string, TSchema> = {
+  'records.changed': EventEnvelope(
+    'records.changed',
+    Type.Object({
+      collection: CollectionName,
+      upserted: Type.Array(RecordIdSchema),
+      deleted: Type.Array(RecordIdSchema),
+      cursor: Type.Object(
+        { from: FeedCursor, to: FeedCursor },
+        {
+          description:
+            'The change feed range the event covers: read `/v1/data/changes?cursor=<from>` to reconcile',
+        },
+      ),
+      records: Type.Optional(
+        Type.Array(RawRecord, {
+          description: 'Only for an `includeRecords` endpoint; at most 100',
+        }),
+      ),
+      recordsTruncated: Type.Optional(Type.Boolean()),
+    }),
+    'Records of one collection changed (coalesced per dispatch, at most 500 ids per event)',
+  ),
+  'data.wiped': EventEnvelope(
+    'data.wiped',
+    Type.Object({ wipeId: Type.String() }),
+    'The synced data was wiped (sync turned off): delete your copy',
+  ),
+  'data.resync_required': EventEnvelope(
+    'data.resync_required',
+    Type.Object({
+      reason: Type.Union(RESYNC_REASONS.map((r) => Type.Literal(r))),
+    }),
+    'Events can no longer keep your copy current: read everything again through `/v1/data`',
+  ),
+  'webhook.test': EventEnvelope(
+    'webhook.test',
+    Type.Object({ endpointId: Type.String() }),
+    'Sent by `POST /v1/webhooks/{id}/test`',
+  ),
+};

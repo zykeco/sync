@@ -1,3 +1,4 @@
+import { endpointWants } from './events.js';
 import type {
   AttemptRecord,
   CommitDispatchInput,
@@ -5,6 +6,7 @@ import type {
   NewDelivery,
   WebhookDelivery,
   WebhookEndpoint,
+  WebhookManagementStore,
   WebhookStore,
 } from './model.js';
 import { WIPE_RESET_CURSOR } from './model.js';
@@ -71,7 +73,7 @@ export function createMemoryWebhookStore() {
             d.status === 'pending' &&
             d.nextAttemptAt !== null &&
             d.nextAttemptAt <= now &&
-            endpoints.get(d.endpointId)?.enabled !== false,
+            (d.eventType === 'webhook.test' || endpoints.get(d.endpointId)?.enabled !== false),
         )
         .sort((a, b) => a.nextAttemptAt! - b.nextAttemptAt! || a.createdAt - b.createdAt)
         .slice(0, limit)
@@ -114,6 +116,41 @@ export function createMemoryWebhookStore() {
         if (!deliveries.has(d.id)) deliveries.set(d.id, toDelivery(clone(d)));
       }
     },
+    async queueDelivery(delivery) {
+      const endpoint = endpoints.get(delivery.endpointId);
+      if (!endpoint || endpoint.configRevision !== delivery.endpointRevision) return false;
+      if (!deliveries.has(delivery.id)) deliveries.set(delivery.id, toDelivery(clone(delivery)));
+      return true;
+    },
+    async requeueDelivery(deliveryId, { expectedRevision, now }) {
+      const d = deliveries.get(deliveryId);
+      const endpoint = d && endpoints.get(d.endpointId);
+      if (!d || !endpoint || d.body === null || d.status === 'cancelled') return false;
+      if (endpoint.configRevision !== expectedRevision || d.endpointRevision !== expectedRevision) {
+        return false;
+      }
+      d.status = 'pending';
+      d.nextAttemptAt = now;
+      d.deliveredAt = null;
+      return true;
+    },
+    async listDeliveries(endpointId, { limit, after }) {
+      const sorted = [...deliveries.values()]
+        .filter((d) => d.endpointId === endpointId)
+        .sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+        .filter(
+          (d) =>
+            !after ||
+            d.createdAt < after.createdAt ||
+            (d.createdAt === after.createdAt && d.id < after.id),
+        );
+      const page = sorted.slice(0, limit);
+      const last = page[page.length - 1];
+      return {
+        deliveries: page.map(clone),
+        next: sorted.length > limit && last ? { createdAt: last.createdAt, id: last.id } : null,
+      };
+    },
     async pruneDeliveries({ bodiesBefore, rowsBefore }) {
       for (const [id, d] of deliveries) {
         if (d.status === 'pending') continue;
@@ -126,8 +163,57 @@ export function createMemoryWebhookStore() {
     },
   };
 
+  const management: WebhookManagementStore = {
+    async createEndpoint(endpoint, cursor) {
+      endpoints.set(endpoint.id, clone(endpoint));
+      cursors.set(endpoint.id, clone(cursor));
+    },
+    async replaceEndpoint(next, expectedRevision) {
+      const current = endpoints.get(next.id);
+      if (!current || current.configRevision !== expectedRevision) return false;
+      endpoints.set(next.id, clone(next));
+      if (next.configRevision === current.configRevision) return true;
+      const cursor = cursors.get(next.id);
+      let rewindTo: number | null = null;
+      for (const d of deliveries.values()) {
+        if (d.endpointId !== next.id || d.status !== 'pending') continue;
+        if (d.endpointRevision >= next.configRevision) continue;
+        if (
+          (d.eventType === 'data.wiped' || d.eventType === 'data.resync_required') &&
+          endpointWants(next, d.eventType)
+        ) {
+          d.endpointRevision = next.configRevision;
+          continue;
+        }
+        if (
+          d.eventType === 'records.changed' &&
+          d.cursorFrom !== null &&
+          cursor &&
+          d.epoch === cursor.epoch
+        ) {
+          rewindTo = rewindTo === null ? d.cursorFrom : Math.min(rewindTo, d.cursorFrom);
+        }
+        d.status = 'cancelled';
+        d.nextAttemptAt = null;
+        d.lastError = 'cancelled: revision_changed';
+        d.body = null;
+        d.responseExcerpt = null;
+      }
+      if (cursor && rewindTo !== null && rewindTo < cursor.seq) cursor.seq = rewindTo;
+      return true;
+    },
+    async deleteEndpoint(id) {
+      if (!endpoints.delete(id)) return false;
+      cursors.delete(id);
+      for (const [key, d] of deliveries) if (d.endpointId === id) deliveries.delete(key);
+      return true;
+    },
+  };
+
   return {
     store,
+    /** The management writes (`/v1/webhooks` on a server whose endpoints are managed through the API). */
+    management,
     /** Adds an endpoint, with its cursor when given (see `initialCursor`). */
     addEndpoint(endpoint: WebhookEndpoint, cursor?: EndpointCursor) {
       endpoints.set(endpoint.id, clone(endpoint));

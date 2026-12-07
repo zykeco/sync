@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { RecordId, RecordWrite } from '@zykeco/sync-protocol';
 
 import type { Scope } from '../scopes.js';
+import { verifyWebhook } from '../webhooks/signing.js';
 
 /**
  * The data API conformance suite. Both servers run it in their own CI against
@@ -34,7 +35,46 @@ export interface ConformanceHarness {
   wipe: () => Promise<void>;
   /** Prunes the change feed tombstones deleted before `cutoffMs`. */
   pruneTombstones: (cutoffMs: number) => Promise<void>;
+  /** The server's webhooks, driven deterministically; absent: the webhook cases are skipped. */
+  webhooks?: ConformanceWebhooks;
   close: () => Promise<void>;
+}
+
+/**
+ * A server's webhooks under test: its transport captured, its clock and its
+ * dispatcher driven by the suite. `push`, `remove` and `wipe` must take the
+ * server's real path, including the send gate and the wipe purge.
+ */
+export interface ConformanceWebhooks {
+  /** `api`: endpoints are created through `/v1/webhooks`; `environment`: through {@link configure}. */
+  managedBy: 'api' | 'environment';
+  /**
+   * For `environment`: configures an endpoint as the server's environment
+   * would (and restarts what it must) and answers its id.
+   */
+  configure?: (endpoint: ConformanceEndpointConfig) => Promise<string>;
+  /** Every request the server sent to an endpoint, in order. */
+  sent: () => readonly ConformanceSentRequest[];
+  /** The status the endpoints answer with from now on (default 200). */
+  respondWith: (status: number) => void;
+  /** One dispatch and send round, as the server's timer runs it. */
+  tick: () => Promise<void>;
+  /** Moves the server's clock forward. */
+  advance: (ms: number) => void;
+}
+
+export interface ConformanceEndpointConfig {
+  url: string;
+  secret: string;
+  includeRecords?: boolean;
+  collections?: string[];
+  events?: string[];
+}
+
+export interface ConformanceSentRequest {
+  url: string;
+  headers: Record<string, string>;
+  body: string;
 }
 
 export type MakeHarness = () => Promise<ConformanceHarness>;
@@ -125,6 +165,17 @@ async function feed(
     .filter(Boolean)
     .join('&');
   return (await s.json(`/v1/data/changes${params ? `?${params}` : ''}`)) as never;
+}
+
+/** A webhook event as an endpoint receives it. */
+interface SentEvent {
+  type: string;
+  data: {
+    collection?: string;
+    upserted?: unknown[];
+    records?: unknown[];
+    cursor?: { from: string; to: string };
+  };
 }
 
 const HIDE_PROFILE = rec(1, { name: 'Ada', scoreDisplayMode: 'hide' });
@@ -808,6 +859,368 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
           'cursor_expired',
         );
         assert.deepEqual((await feed(s, null)).data, []);
+      }),
+    );
+  });
+
+  describe('data API conformance: webhooks', () => {
+    /** An endpoint, created through the API or configured in the environment. */
+    async function endpoint(
+      s: Session,
+      config: Omit<ConformanceEndpointConfig, 'secret'>,
+    ): Promise<{ id: string; secret: string }> {
+      const w = s.h.webhooks!;
+      if (w.managedBy === 'environment') {
+        const secret = 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw';
+        return { id: await w.configure!({ ...config, secret }), secret };
+      }
+      const full = (await s.h.token(['data:read', 'webhooks:read', 'webhooks:write']))!;
+      const res = await call(s, 'POST', '/v1/webhooks', full, config);
+      const body = (await res.json()) as { data: { id: string; secret: string } };
+      assert.equal(res.status, 201, JSON.stringify(body));
+      return body.data;
+    }
+
+    const call = (s: Session, method: string, path: string, token: string | null, body?: unknown) =>
+      s.h.request(path, {
+        method,
+        headers: {
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+
+    /** Verifies a sent request's signature at its own timestamp (the server's clock is driven). */
+    const signedWith = (r: ConformanceSentRequest, secret: string) =>
+      verifyWebhook({
+        body: r.body,
+        headers: r.headers,
+        secret,
+        now: Number(r.headers['webhook-timestamp']) * 1000,
+      });
+
+    const events = (s: Session) =>
+      s.h.webhooks!.sent().map((r) => ({ ...r, event: JSON.parse(r.body) as SentEvent }));
+
+    const withWebhooks = (fn: (s: Session) => Promise<void>) =>
+      withSession(async (s) => {
+        if (!s.h.webhooks) return;
+        await fn(s);
+      });
+
+    it(
+      'enforces the webhook scopes, and never shows a secret after creation',
+      withWebhooks(async (s) => {
+        const w = s.h.webhooks!;
+        const dataOnly = await s.h.token(['data:read']);
+        const readOnly = await s.h.token(['webhooks:read']);
+        const writeOnly = await s.h.token(['webhooks:write']);
+        const full = await s.h.token(['data:read', 'webhooks:read', 'webhooks:write']);
+        assert.ok(full, 'the harness must issue a token with every scope');
+
+        await expectError(await call(s, 'GET', '/v1/webhooks', null), 401, 'unauthorized');
+        await expectError(
+          await call(s, 'GET', '/v1/webhooks', dataOnly),
+          403,
+          'insufficient_scope',
+        );
+        if (readOnly) {
+          assert.equal((await call(s, 'GET', '/v1/webhooks', readOnly)).status, 200);
+          await expectError(
+            await call(s, 'POST', '/v1/webhooks', readOnly, { url: 'https://a.example/' }),
+            403,
+            'insufficient_scope',
+          );
+        }
+
+        const created = await endpoint(s, { url: 'https://a.example/hook' });
+        if (w.managedBy === 'api') {
+          assert.match(created.secret, /^whsec_/);
+          if (writeOnly) {
+            const thin = await call(s, 'POST', '/v1/webhooks', writeOnly, {
+              url: 'https://b.example/hook',
+            });
+            assert.equal(thin.status, 201);
+            await expectError(
+              await call(s, 'POST', '/v1/webhooks', writeOnly, {
+                url: 'https://c.example/hook',
+                includeRecords: true,
+              }),
+              403,
+              'insufficient_scope',
+            );
+          }
+        } else {
+          // Configured in the environment: every endpoint write answers 405.
+          for (const [method, path, body] of [
+            ['POST', '/v1/webhooks', { url: 'https://b.example/hook' }],
+            ['PATCH', `/v1/webhooks/${created.id}`, { description: 'x' }],
+            ['DELETE', `/v1/webhooks/${created.id}`, undefined],
+            ['POST', `/v1/webhooks/${created.id}/rotate-secret`, undefined],
+          ] as const) {
+            await expectError(
+              await call(s, method, path, full, body),
+              405,
+              'managed_by_environment',
+            );
+          }
+        }
+
+        const list = (await (await call(s, 'GET', '/v1/webhooks', full)).json()) as {
+          data: Record<string, unknown>[];
+        };
+        const one = (await (await call(s, 'GET', `/v1/webhooks/${created.id}`, full)).json()) as {
+          data: Record<string, unknown>;
+        };
+        for (const shown of [...list.data, one.data]) {
+          assert.equal(JSON.stringify(shown).includes(created.secret), false);
+          assert.equal('secret' in shown, false);
+        }
+        assert.equal(one.data.url, 'https://a.example/hook');
+        await expectError(await call(s, 'GET', '/v1/webhooks/nope', full), 404, 'not_found');
+      }),
+    );
+
+    it(
+      'refuses a URL-only change of an endpoint that sends records without data:read',
+      withWebhooks(async (s) => {
+        if (s.h.webhooks!.managedBy !== 'api') return;
+        const writeOnly = await s.h.token(['webhooks:write']);
+        const full = (await s.h.token(['data:read', 'webhooks:read', 'webhooks:write']))!;
+        if (!writeOnly) return;
+        const { id } = await endpoint(s, { url: 'https://a.example/hook', includeRecords: true });
+        await expectError(
+          await call(s, 'PATCH', `/v1/webhooks/${id}`, writeOnly, {
+            url: 'https://evil.example/hook',
+          }),
+          403,
+          'insufficient_scope',
+        );
+        const after = (await (await call(s, 'GET', `/v1/webhooks/${id}`, full)).json()) as {
+          data: Record<string, unknown>;
+        };
+        assert.equal(after.data.url, 'https://a.example/hook');
+        // Disabling and the description need only webhooks:write.
+        const off = await call(s, 'PATCH', `/v1/webhooks/${id}`, writeOnly, {
+          enabled: false,
+          description: 'paused',
+        });
+        assert.equal(off.status, 200);
+        await expectError(
+          await call(s, 'PATCH', `/v1/webhooks/${id}`, writeOnly, { enabled: true }),
+          403,
+          'insufficient_scope',
+        );
+        await expectError(
+          await call(s, 'PATCH', `/v1/webhooks/${id}`, full, { colour: 'red' }),
+          400,
+          'bad_request',
+        );
+        await expectError(
+          await call(s, 'PATCH', `/v1/webhooks/${id}`, full, { url: 'ftp://a.example/' }),
+          400,
+          'bad_request',
+        );
+      }),
+    );
+
+    it(
+      'never sends a queued full-record body to the new URL of a thin endpoint',
+      withWebhooks(async (s) => {
+        const w = s.h.webhooks!;
+        if (w.managedBy !== 'api') return;
+        const full = (await s.h.token(['data:read', 'webhooks:read', 'webhooks:write']))!;
+        const { id } = await endpoint(s, { url: 'https://old.example/hook', includeRecords: true });
+        w.respondWith(500);
+        await s.h.push('activities', [rec('a1', { startedAtUtc: T0, note: 'private' })]);
+        await w.tick();
+        const [first] = events(s);
+        assert.equal(first!.url, 'https://old.example/hook');
+        assert.ok(Array.isArray(first!.event.data.records));
+
+        const writeOnly = await s.h.token(['webhooks:write']);
+        if (writeOnly) {
+          // Retrying a body that holds records needs data:read as well.
+          await expectError(
+            await call(
+              s,
+              'POST',
+              `/v1/webhooks/${id}/deliveries/${first!.headers['webhook-id']!}/retry`,
+              writeOnly,
+            ),
+            403,
+            'insufficient_scope',
+          );
+        }
+
+        const patched = await call(s, 'PATCH', `/v1/webhooks/${id}`, full, {
+          url: 'https://new.example/hook',
+          includeRecords: false,
+        });
+        assert.equal(patched.status, 200);
+        w.respondWith(200);
+        w.advance(DAY);
+        await w.tick();
+        const after = events(s).slice(1);
+        assert.equal(after.length, 1);
+        assert.equal(after[0]!.url, 'https://new.example/hook');
+        assert.equal(after[0]!.event.type, 'records.changed');
+        assert.deepEqual(after[0]!.event.data.upserted, ['a1']);
+        assert.equal(after[0]!.event.data.records, undefined);
+        assert.deepEqual(after[0]!.event.data.cursor, first!.event.data.cursor);
+        assert.ok(!after[0]!.body.includes('private'));
+
+        const log = (await (
+          await call(s, 'GET', `/v1/webhooks/${id}/deliveries`, full)
+        ).json()) as { data: Record<string, unknown>[] };
+        const old = log.data.find((d) => d.id === first!.headers['webhook-id'])!;
+        assert.equal(old.status, 'cancelled');
+        assert.equal(old.body, null);
+        await expectError(
+          await call(s, 'POST', `/v1/webhooks/${id}/deliveries/${old.id as string}/retry`, full),
+          410,
+          'delivery_expired',
+        );
+      }),
+    );
+
+    it(
+      'signs every event, keeps the hidden score out and shows bodies only with data:read',
+      withWebhooks(async (s) => {
+        const w = s.h.webhooks!;
+        const readOnly = await s.h.token(['webhooks:read']);
+        const full = (await s.h.token(['data:read', 'webhooks:read', 'webhooks:write']))!;
+        const { id, secret } = await endpoint(s, {
+          url: 'https://a.example/hook',
+          includeRecords: true,
+        });
+        await s.h.push('user_profile', [HIDE_PROFILE]);
+        await s.h.push('daily_metrics', [
+          metric('ready_score', '2026-12-01', 70),
+          metric('rhr', '2026-12-01', 50),
+        ]);
+        await w.tick();
+        const sent = events(s);
+        assert.ok(sent.length >= 1);
+        for (const r of sent) {
+          assert.ok(signedWith(r, secret), 'signature');
+          assert.ok(!r.body.includes('ready_score'), 'no hidden score in an event');
+        }
+        const metrics = sent.find((r) => r.event.data.collection === 'daily_metrics')!;
+        assert.deepEqual(metrics.event.data.upserted, ['rhr:2026-12-01']);
+
+        const path = `/v1/webhooks/${id}/deliveries`;
+        const withData = (await (await call(s, 'GET', path, full)).json()) as {
+          data: Record<string, unknown>[];
+          nextCursor: string | null;
+        };
+        assert.ok(withData.data.every((d) => d.body !== null));
+        if (readOnly) {
+          const noData = (await (await call(s, 'GET', path, readOnly)).json()) as {
+            data: Record<string, unknown>[];
+          };
+          assert.equal(noData.data.length, withData.data.length);
+          assert.ok(noData.data.every((d) => d.body === null && d.responseExcerpt === null));
+        }
+        await expectError(await call(s, 'GET', `${path}?cursor=garbage`, full), 400, 'bad_request');
+      }),
+    );
+
+    it(
+      'stops showing a logged body that names the Ready Score once the score is hidden',
+      withWebhooks(async (s) => {
+        const w = s.h.webhooks!;
+        const full = (await s.h.token(['data:read', 'webhooks:read', 'webhooks:write']))!;
+        const { id } = await endpoint(s, { url: 'https://a.example/hook', includeRecords: true });
+        await s.h.push('daily_metrics', [metric('ready_score', '2026-12-01', 70)]);
+        await w.tick();
+        const path = `/v1/webhooks/${id}/deliveries`;
+        type Log = { data: { id: string; body: unknown; responseExcerpt: unknown }[] };
+        const shown = (await (await call(s, 'GET', path, full)).json()) as Log;
+        const scored = shown.data.find((d) => JSON.stringify(d.body).includes('ready_score'));
+        assert.ok(scored, 'the body names the score while it is shown');
+
+        await s.h.push('user_profile', [HIDE_PROFILE]);
+        const hidden = (await (await call(s, 'GET', path, full)).json()) as Log;
+        const after = hidden.data.find((d) => d.id === scored.id)!;
+        assert.equal(after.body, null);
+        assert.equal(after.responseExcerpt, null);
+        assert.ok(!JSON.stringify(hidden).includes('ready_score'));
+      }),
+    );
+
+    it(
+      'never retries a body naming the Ready Score once the score is hidden',
+      withWebhooks(async (s) => {
+        const w = s.h.webhooks!;
+        const full = (await s.h.token(['data:read', 'webhooks:read', 'webhooks:write']))!;
+        const { id } = await endpoint(s, { url: 'https://a.example/hook', includeRecords: true });
+        w.respondWith(500);
+        await s.h.push('daily_metrics', [metric('ready_score', '2026-12-01', 70)]);
+        await w.tick();
+        const failed = events(s).find((r) => r.event.data.collection === 'daily_metrics')!;
+        assert.ok(failed.body.includes('ready_score'));
+        await s.h.push('user_profile', [HIDE_PROFILE]);
+        w.respondWith(200);
+        await expectError(
+          await call(
+            s,
+            'POST',
+            `/v1/webhooks/${id}/deliveries/${failed.headers['webhook-id']!}/retry`,
+            full,
+          ),
+          410,
+          'delivery_expired',
+        );
+        w.advance(DAY);
+        await w.tick();
+        assert.ok(
+          !events(s)
+            .slice(1)
+            .some((r) => r.body.includes('ready_score')),
+        );
+      }),
+    );
+
+    it(
+      'sends a test on request and retries a failed delivery until it is gone',
+      withWebhooks(async (s) => {
+        const w = s.h.webhooks!;
+        const full = (await s.h.token(['data:read', 'webhooks:read', 'webhooks:write']))!;
+        const writeOnly = await s.h.token(['webhooks:write']);
+        const thin = await endpoint(s, { url: 'https://thin.example/hook' });
+
+        const test = await call(s, 'POST', `/v1/webhooks/${thin.id}/test`, full);
+        const tested = (await test.json()) as { data: Record<string, unknown> };
+        assert.equal(test.status, 200, JSON.stringify(tested));
+        assert.equal(tested.data.eventType, 'webhook.test');
+        assert.equal(tested.data.status, 'succeeded');
+        const testEvent = events(s).at(-1)!;
+        assert.equal(testEvent.event.type, 'webhook.test');
+        assert.ok(signedWith(testEvent, thin.secret));
+
+        w.respondWith(500);
+        await s.h.push('activities', [rec('a1', { startedAtUtc: T0 })]);
+        await w.tick();
+        const failed = events(s).at(-1)!;
+        const deliveryId = failed.headers['webhook-id']!;
+        const retryPath = `/v1/webhooks/${thin.id}/deliveries/${deliveryId}/retry`;
+        w.respondWith(200);
+        const retried = await call(s, 'POST', retryPath, writeOnly ?? full);
+        assert.equal(retried.status, 202);
+        await w.tick();
+        const resent = events(s).at(-1)!;
+        assert.equal(resent.headers['webhook-id'], deliveryId, 'the same webhook-id');
+        assert.equal(resent.body, failed.body, 'the same body');
+
+        await s.h.wipe();
+        await expectError(await call(s, 'POST', retryPath, full), 410, 'delivery_expired');
+        await expectError(
+          await call(s, 'POST', `/v1/webhooks/${thin.id}/deliveries/nope/retry`, full),
+          404,
+          'not_found',
+        );
       }),
     );
   });

@@ -159,6 +159,19 @@ export interface AttemptRecord {
   >;
 }
 
+/** A page of an endpoint's delivery log, newest first. */
+export interface DeliveryPage {
+  deliveries: WebhookDelivery[];
+  /** The position after the last one, for the next page; `null`: no more. */
+  next: DeliveryPosition | null;
+}
+
+/** A position in the delivery log: newest first by `createdAt`, then `id` descending. */
+export interface DeliveryPosition {
+  createdAt: number;
+  id: string;
+}
+
 export interface CommitDispatchInput {
   endpointId: string;
   /** The revision the deliveries were built under. */
@@ -193,7 +206,9 @@ export interface WebhookStore {
   /**
    * Pending deliveries due at `now`, oldest first, leaving out those of
    * disabled endpoints: they cannot move, and selecting them would keep
-   * filling the batch ahead of healthy endpoints.
+   * filling the batch ahead of healthy endpoints. `webhook.test` deliveries
+   * are the exception: a test (and its manual retry) also goes to a disabled
+   * endpoint, to check it before re-enabling.
    */
   dueDeliveries(now: number, limit: number): Promise<WebhookDelivery[]>;
   getDelivery(id: string): Promise<WebhookDelivery | null>;
@@ -225,9 +240,66 @@ export interface WebhookStore {
    */
   purgeForWipe(input: { wipeId: string; deliveries: readonly NewDelivery[] }): Promise<void>;
   /**
+   * Queues one delivery outside a dispatch (`webhook.test`), only while the
+   * endpoint still has `delivery.endpointRevision`; answers false otherwise.
+   */
+  queueDelivery(delivery: NewDelivery): Promise<boolean>;
+  /**
+   * A manual retry, in one transaction: makes the delivery pending and due at
+   * `now`, only while its body is kept, it is not cancelled and the endpoint
+   * still has `expectedRevision`; answers false (and changes nothing)
+   * otherwise. A pending delivery is brought forward. The attempt count is
+   * kept, so a failed delivery gets one more attempt.
+   */
+  requeueDelivery(
+    deliveryId: string,
+    input: { expectedRevision: number; now: number },
+  ): Promise<boolean>;
+  /** One endpoint's delivery log, newest first, after `after` when given. */
+  listDeliveries(
+    endpointId: string,
+    page: { limit: number; after?: DeliveryPosition | null },
+  ): Promise<DeliveryPage>;
+  /**
    * Retention: deletes the body and response excerpt of deliveries created
    * before `bodiesBefore`, and the rows created before `rowsBefore`. Pending
    * deliveries are never touched.
    */
   pruneDeliveries(cutoffs: { bodiesBefore: number; rowsBefore: number }): Promise<void>;
+}
+
+/**
+ * The endpoint changes of the management API (`/v1/webhooks`), for a server
+ * whose endpoints are managed through it (Zyke Cloud). A server configured
+ * through its environment (self-hosted) has none, and the API answers
+ * `405 managed_by_environment` to those writes.
+ *
+ * Every method is one transaction; the routes run each in the owner's send
+ * gate (`engine.exclusive`).
+ */
+export interface WebhookManagementStore {
+  /** Inserts an endpoint and its cursor (see `initialCursor`). */
+  createEndpoint(endpoint: WebhookEndpoint, cursor: EndpointCursor): Promise<void>;
+  /**
+   * Replaces an endpoint with `next` (same id), only while it still has
+   * `expectedRevision`; answers false otherwise.
+   *
+   * When `next.configRevision` is higher (the URL, `includeRecords`,
+   * collections or events changed; see `applyEndpointPatch`), in the same
+   * transaction, every pending delivery of an older revision is:
+   *
+   * - `records.changed`: cancelled, its body and response excerpt deleted,
+   *   and the cursor moved back to the lowest `cursorFrom` among those of the
+   *   cursor's epoch (never forward; epoch and score visibility kept), so
+   *   their range is built again under the new configuration. A body built
+   *   for one URL or scope never goes to another. Collections whose events of
+   *   that range were already delivered are sent again: at least once.
+   * - `data.wiped` and `data.resync_required` (they carry no records):
+   *   moved to the new revision while `next` still subscribes to their type,
+   *   cancelled otherwise, so the signal is not lost.
+   * - `webhook.test`: cancelled.
+   */
+  replaceEndpoint(next: WebhookEndpoint, expectedRevision: number): Promise<boolean>;
+  /** Deletes an endpoint with its cursor and deliveries; answers false when there was none. */
+  deleteEndpoint(id: string): Promise<boolean>;
 }

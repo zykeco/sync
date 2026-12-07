@@ -8,6 +8,8 @@ import {
   canonicalMetricKey,
   createTimezoneResolver,
   dataRouteTable,
+  webhookRouteTable,
+  WEBHOOK_EVENT_TYPES,
   decodeFeedCursor,
   decodeListCursor,
   encodeFeedCursor,
@@ -189,16 +191,50 @@ describe('time formatting', () => {
 describe('OpenAPI document', () => {
   it('documents every route once, with unique operation ids', () => {
     const doc = buildOpenApiDocument({ server: 'self-hosted', url: 'https://sync.example' });
-    const paths = Object.keys(doc.paths);
-    assert.equal(paths.length, dataRouteTable().length + 1);
-    const operationIds = Object.values(doc.paths).map(
-      (p) => (p as { get: { operationId: string } }).get.operationId,
+    const operations = Object.entries(doc.paths).flatMap(([path, methods]) =>
+      Object.entries(methods as Record<string, { operationId: string }>).map(([method, op]) => ({
+        key: `${method} ${path}`,
+        operationId: op.operationId,
+      })),
     );
+    assert.equal(operations.length, dataRouteTable().length + webhookRouteTable().length + 1);
+    const operationIds = operations.map((o) => o.operationId);
     assert.equal(new Set(operationIds).size, operationIds.length);
+    for (const key of [
+      'get /v1/webhooks',
+      'post /v1/webhooks',
+      'get /v1/webhooks/{id}',
+      'patch /v1/webhooks/{id}',
+      'delete /v1/webhooks/{id}',
+      'post /v1/webhooks/{id}/deliveries/{deliveryId}/retry',
+    ]) {
+      assert.ok(
+        operations.some((o) => o.key === key),
+        `missing ${key}`,
+      );
+    }
+    assert.deepEqual(Object.keys(doc.webhooks ?? {}).sort(), [...WEBHOOK_EVENT_TYPES].sort());
+    for (const event of Object.values(doc.webhooks ?? {})) {
+      const post = (event as { post: { security: unknown[]; parameters: { name: string }[] } })
+        .post;
+      assert.deepEqual(post.security, [], 'signed, not a bearer token');
+      assert.deepEqual(
+        post.parameters.map((p) => p.name),
+        ['webhook-id', 'webhook-timestamp', 'webhook-signature'],
+      );
+    }
     assert.equal(doc.servers[0]!.url, 'https://sync.example');
-    assert.ok(paths.every((p) => !p.includes(':')));
+    assert.ok(Object.keys(doc.paths).every((p) => !p.includes(':')));
     // Serializable: TypeBox's symbol keys are gone, no undefined left behind.
     assert.deepEqual(JSON.parse(JSON.stringify(doc)), doc);
+
+    const without = buildOpenApiDocument({
+      server: 'zyke-cloud',
+      url: 'https://api.example',
+      webhooks: false,
+    });
+    assert.ok(!Object.keys(without.paths).some((p) => p.startsWith('/v1/webhooks')));
+    assert.equal('webhooks' in without, false);
   });
 });
 

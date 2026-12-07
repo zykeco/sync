@@ -28,6 +28,11 @@ export interface DataRoutesDeps<P extends Principal = Principal> {
   gates?: MiddlewareHandler[];
   /** The `servers[0].url` of the OpenAPI document; default: the request's origin. */
   publicUrl?: string;
+  /**
+   * Whether the OpenAPI document lists `/v1/webhooks` and the webhook events:
+   * true where the server mounts `createWebhookRoutes` (default false).
+   */
+  openApiWebhooks?: boolean;
 }
 
 /** A query parameter of a route: parsed from the query string, documented in OpenAPI. */
@@ -496,6 +501,7 @@ export function createDataRoutes<P extends Principal>(deps: DataRoutesDeps<P>) {
       buildOpenApiDocument({
         server: deps.server,
         url: deps.publicUrl ?? new URL(c.req.url).origin,
+        webhooks: deps.openApiWebhooks ?? false,
       }),
       200,
       NO_STORE,

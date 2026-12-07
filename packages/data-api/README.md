@@ -124,6 +124,50 @@ connection the transport opens, so it never replaces a guarded `fetch`.
   secret is valid). Receivers verify with any Standard Webhooks library or `verifyWebhook()`. A secret
   without `whsec_` is keyed by its UTF-8 bytes (the libraries' raw format).
 
+### Management routes (`/v1/webhooks`)
+
+```ts
+import { createWebhookRoutes } from '@zykeco/data-api';
+
+app.route(
+  '/',
+  createWebhookRoutes({
+    authorize, // the same as for the data routes
+    open: (c, principal) => ({ store, engine, management }), // the owner's webhook state
+    validateUrl, // Zyke Cloud: HTTPS only and the SSRF guard; throw to refuse
+    maxEndpoints: 10, // Zyke Cloud; unset: unlimited
+    gates, // e.g. 423 data_deleting on a retry while a wipe is fenced
+  }),
+);
+```
+
+| Endpoint                                               | Scope            |                                                                             |
+| ------------------------------------------------------ | ---------------- | --------------------------------------------------------------------------- |
+| `GET /v1/webhooks`, `GET /v1/webhooks/{id}`            | `webhooks:read`  | never a secret                                                              |
+| `POST /v1/webhooks`                                    | `webhooks:write` | answers the secret once                                                     |
+| `PATCH`, `DELETE /v1/webhooks/{id}`                    | `webhooks:write` |                                                                             |
+| `POST /v1/webhooks/{id}/rotate-secret`                 | `webhooks:write` | both signatures for 24 hours                                                |
+| `POST /v1/webhooks/{id}/test`                          | `webhooks:write` | one attempt, also to a disabled endpoint (its retry too)                    |
+| `GET /v1/webhooks/{id}/deliveries`                     | `webhooks:read`  | bodies and excerpts only with `data:read`, none naming a hidden Ready Score |
+| `POST /v1/webhooks/{id}/deliveries/{deliveryId}/retry` | `webhooks:write` | `410 delivery_expired` once it can no longer be sent                        |
+
+- **Health data needs `data:read` too**: creating an endpoint with `includeRecords`, changing the URL,
+  collections, events or `includeRecords` of one, or re-enabling it, and retrying a delivery whose
+  body holds records. The check runs on the endpoint as it would be after the change.
+- **Without a `management` store** (self-hosted: endpoints come from the environment) create,
+  `PATCH`, `DELETE` and rotate answer `405 managed_by_environment`; reads, test and retry work.
+- **A configuration change** (URL, `includeRecords`, collections, events) raises the endpoint's
+  revision. In the same transaction the queued `records.changed` deliveries of the old revision are
+  cancelled with their bodies, and the cursor moves back so their range is sent again under the new
+  configuration (at least once: other collections of that range may arrive twice). Queued
+  `data.wiped` and `data.resync_required` move to the new revision while still subscribed. See
+  `WebhookManagementStore.replaceEndpoint`.
+- Every endpoint change runs in the owner's send gate, so `open` must answer the owner's long-lived
+  engine (the one its dispatcher ticks). Attempts to one endpoint run one after another, whether a
+  tick or a test starts them.
+- Pass `openApiWebhooks: true` to `createDataRoutes` where these routes are mounted, so
+  `/v1/openapi.json` lists them and the event bodies (its top-level `webhooks`).
+
 ## Conformance
 
 ```ts
@@ -137,8 +181,12 @@ runDataApiConformance({ describe, it }, async () => ({
   remove,
   wipe,
   pruneTombstones,
+  webhooks, // optional: captured transport, driven clock and tick (see ConformanceWebhooks)
   close,
 }));
 ```
 
-See `ConformanceHarness` for what each function does. `test/harness.ts` is the reference harness.
+See `ConformanceHarness` for what each function does. With `webhooks`, the suite also runs the
+webhook cases: the scope matrix, a URL-only change refused without `data:read`, a queued full-record
+body never sent to a changed URL, signatures, score hiding, test and retry. `push` and `wipe` must
+take the server's real path, including the send gate and the wipe purge. `test/harness.ts` is the reference harness.

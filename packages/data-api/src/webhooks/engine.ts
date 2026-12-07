@@ -321,7 +321,8 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
 
   type Checked =
     | { ok: true; delivery: WebhookDelivery & { body: string }; endpoint: WebhookEndpoint }
-    | { ok: false; result: AttemptResult };
+    /** `refused`: it would be cancelled (a preflight only reports it, see {@link check}). */
+    | { ok: false; result: AttemptResult; refused?: true };
 
   /** Whether the Ready Score is hidden now, read from the owner's profile. */
   async function scoreHiddenNow(): Promise<boolean> {
@@ -329,17 +330,24 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
   }
 
   /**
-   * Whether a delivery may go out now, read fresh: cancels it for good when
+   * Whether a delivery may go out now, read fresh: refuses it for good when
    * it can never be sent, holds it while the endpoint is disabled or the
    * server holds the owner. The score visibility is read last, after every
    * other await, so the answer is the one the send goes out under.
+   *
+   * Only the final check, inside the send gate, cancels a refused delivery
+   * (`final`). The preflight outside the gate only reports it: its reads may
+   * straddle an endpoint change (the delivery read before the change moved it
+   * to the new revision, the endpoint after), and cancelling on such a mixed
+   * view would destroy a `data.wiped` the change just kept.
    */
-  async function check(deliveryId: string): Promise<Checked> {
+  async function check(deliveryId: string, final: boolean): Promise<Checked> {
     const delivery = await store.getDelivery(deliveryId);
     if (!delivery || delivery.status !== 'pending') {
       return { ok: false, result: { outcome: 'skipped', delivery } };
     }
     const refuse = async (reason: string): Promise<Checked> => {
+      if (!final) return { ok: false, result: { outcome: 'held', delivery }, refused: true };
       await store.cancelDelivery(delivery.id, reason);
       return {
         ok: false,
@@ -354,7 +362,9 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
       const cursor = await store.getCursor(endpoint.id);
       if (cursor?.epoch !== delivery.epoch) return refuse('epoch_changed');
     }
-    if (!endpoint.enabled || (await heldNow())) {
+    // A test is sent to a disabled endpoint too: it checks the endpoint before re-enabling.
+    const disabled = !endpoint.enabled && delivery.eventType !== 'webhook.test';
+    if (disabled || (await heldNow())) {
       return { ok: false, result: { outcome: 'held', delivery } };
     }
     // A body built while the score was shown must not go out once it is hidden
@@ -400,8 +410,36 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
     }
   }
 
+  /** Each endpoint's attempts, one after another, whoever starts them (a tick or a route). */
+  const endpointChains = new Map<string, Promise<unknown>>();
+
+  function onEndpointChain<T>(endpointId: string, fn: () => Promise<T>): Promise<T> {
+    const run = (endpointChains.get(endpointId) ?? Promise.resolve()).then(fn, fn);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    endpointChains.set(endpointId, tail);
+    void tail.then(() => {
+      if (endpointChains.get(endpointId) === tail) endpointChains.delete(endpointId);
+    });
+    return run;
+  }
+
   /**
-   * One attempt of a pending delivery, now, in two steps.
+   * One attempt of a pending delivery, now. Attempts to the same endpoint run
+   * one after another, whoever starts them: a test sent by a route and a tick
+   * never send one delivery twice or count one failure streak twice. Each
+   * attempt is bounded (the timeouts), so the chain always moves.
+   */
+  async function attempt(deliveryId: string): Promise<AttemptResult> {
+    const delivery = await store.getDelivery(deliveryId);
+    if (!delivery) return { outcome: 'skipped', delivery: null };
+    return onEndpointChain(delivery.endpointId, () => attemptNow(deliveryId));
+  }
+
+  /**
+   * The attempt itself, in two steps.
    *
    * 1. Outside the send gate: a first check, then the target pre-check
    *    (bounded by the timeout). A purge or an endpoint change never waits
@@ -416,20 +454,23 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
    *
    * `onEndpointDisabled` runs after the gate is released, bounded too.
    */
-  async function attempt(deliveryId: string): Promise<AttemptResult> {
-    const first = await check(deliveryId);
-    if (!first.ok) return first.result;
-    const validated = first.endpoint.url;
-    const refusedTarget = deps.validateTarget
-      ? await withDeadline(() => deps.validateTarget!(validated), 'target refused')
-      : null;
+  async function attemptNow(deliveryId: string): Promise<AttemptResult> {
+    const first = await check(deliveryId, false);
+    // A refusal is decided again, and acted on, under the gate.
+    if (!first.ok && !first.refused) return first.result;
+    const validated = first.ok ? first.endpoint.url : null;
+    const refusedTarget =
+      validated !== null && deps.validateTarget
+        ? await withDeadline(() => deps.validateTarget!(validated), 'target refused')
+        : null;
 
     let disabledEndpoint: string | null = null;
     const result = await gate.shared(async (): Promise<AttemptResult> => {
-      const checked = await check(deliveryId);
+      const checked = await check(deliveryId, true);
       if (!checked.ok) return checked.result;
       const { delivery, endpoint } = checked;
-      // The target was checked for another URL: never send there unchecked.
+      // The target was checked for another URL, or not at all (the preflight
+      // saw a change half done): never send unchecked; the next tick sends it.
       if (endpoint.url !== validated) return { outcome: 'held', delivery };
 
       const at = now();
@@ -453,9 +494,11 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
           endpoint: { lastSuccessAt: at, failingSince: null },
         };
       } else {
-        const delay = DELIVERY_SCHEDULE_MS[attempts];
+        // A test answers its request: one attempt, retried by hand if at all.
+        const delay =
+          delivery.eventType === 'webhook.test' ? undefined : DELIVERY_SCHEDULE_MS[attempts];
         const failingSince = endpoint.failingSince ?? at;
-        const disable = at - failingSince >= AUTO_DISABLE_AFTER_MS;
+        const disable = endpoint.enabled && at - failingSince >= AUTO_DISABLE_AFTER_MS;
         if (disable) disabledEndpoint = endpoint.id;
         record = {
           delivery: {
@@ -545,7 +588,25 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
    */
   const exclusive = <T>(fn: () => Promise<T>) => gate.exclusive(fn);
 
-  return { dispatch, deliverDue, attempt, tick, exclusive };
+  /** Where a new endpoint starts in the change feed: the store's head (see `initialCursor`). */
+  const headCursor = async () => initialCursor(await deps.openRecords());
+
+  return {
+    dispatch,
+    deliverDue,
+    attempt,
+    tick,
+    exclusive,
+    /**
+     * Runs `fn` in the gate's shared section: no wipe purge, endpoint change
+     * or score visibility change commits meanwhile (a route reading the
+     * delivery log decides what to show from one consistent view).
+     */
+    shared: <T>(fn: () => Promise<T>) => gate.shared(fn),
+    /** Whether the Ready Score is hidden now (a manual retry checks it). */
+    scoreHidden: scoreHiddenNow,
+    headCursor,
+  };
 }
 
 export type WebhookEngine = ReturnType<typeof createWebhookEngine>;
