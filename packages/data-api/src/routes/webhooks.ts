@@ -66,7 +66,9 @@ export interface WebhookRoutesDeps<P extends Principal = Principal> {
   maxEndpoints?: number;
   /**
    * While it answers true, the delivery log shows no bodies and no response
-   * excerpts, whatever the caller's scopes (the backend's wipe fence).
+   * excerpts, whatever the caller's scopes (the backend's wipe fence). Asked
+   * after the deliveries are read, right before the answer (outside the send
+   * gate), so a fence raised while a request reads still hides every body.
    */
   redactBodies?: (c: Context, principal: P) => boolean | Promise<boolean>;
   /**
@@ -255,7 +257,7 @@ export function endpointView(e: WebhookEndpoint) {
 
 /**
  * A delivery as the API shows it. The body and the response excerpt only when
- * `bodies` (the caller has `data:read`), and never for a delivery that names
+ * `bodies` (the caller has `data:read` and no fence is up), and never for a delivery that names
  * the Ready Score while it is hidden (`scoreHidden`, read in the gate).
  */
 export function deliveryView(d: WebhookDelivery, show: { bodies: boolean; scoreHidden: boolean }) {
@@ -517,23 +519,21 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
       }
       const cursor = query.cursor as string | undefined;
       const after = cursor === undefined ? null : decodePosition(cursor);
-      const bodies = await showBodies(c, principal);
       // The page and the score visibility from one view: a change that hides
       // the score commits in the exclusive section, never in between.
-      const { page, views } = await owner.engine.shared(async () => {
+      const { page, scoreHidden } = await owner.engine.shared(async () => {
         const page = await owner.store.listDeliveries(endpoint.id, { limit, after });
-        const scoreHidden =
-          bodies && page.deliveries.some((d) => d.holdsScore)
-            ? await owner.engine.scoreHidden()
-            : false;
-        return {
-          page,
-          views: page.deliveries.map((d) => deliveryView(d, { bodies, scoreHidden })),
-        };
+        const scoreHidden = page.deliveries.some((d) => d.holdsScore)
+          ? await owner.engine.scoreHidden()
+          : false;
+        return { page, scoreHidden };
       });
+      // After the reads, right before the answer: a wipe fence raised while
+      // the page was read still hides every body.
+      const bodies = await showBodies(c, principal);
       return c.json(
         {
-          data: views,
+          data: page.deliveries.map((d) => deliveryView(d, { bodies, scoreHidden })),
           nextCursor: page.next ? encodePosition(page.next) : null,
         },
         200,
@@ -550,8 +550,7 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
       if (found.holdsRecords && !hasDataRead(principal)) {
         throw insufficient('retrying a delivery that holds records needs data:read as well');
       }
-      const bodies = await showBodies(c, principal);
-      const view = await owner.engine.exclusive(async () => {
+      const queued = await owner.engine.exclusive(async () => {
         const endpoint = await endpointOr404(owner, id);
         const d = await owner.store.getDelivery(deliveryId);
         if (!d) throw notFound('no such delivery');
@@ -576,10 +575,12 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
         // Read in the gate: nothing can delete or change it before the answer.
         const after = await owner.store.getDelivery(d.id);
         if (!after) throw notFound('no such delivery');
-        // A score delivery got here only while the score is shown.
-        return deliveryView(after, { bodies, scoreHidden: false });
+        return after;
       });
-      return c.json({ data: view }, 202, NO_STORE);
+      // After the reads, right before the answer (see the log). A score
+      // delivery got this far only while the gate saw the score shown.
+      const bodies = await showBodies(c, principal);
+      return c.json({ data: deliveryView(queued, { bodies, scoreHidden: false }) }, 202, NO_STORE);
     },
   };
 

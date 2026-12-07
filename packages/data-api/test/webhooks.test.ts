@@ -1226,6 +1226,63 @@ describe('webhook routes', () => {
     }
   });
 
+  it('hides every body when the wipe fence goes up while the log or a retry is read', async () => {
+    const t = await setup({ respond: () => new Response('', { status: 500 }) });
+    try {
+      let fence = false;
+      const app = new Hono();
+      app.route(
+        '/',
+        createWebhookRoutes({
+          authorize: () => ({
+            scopes: ['data:read', 'webhooks:read', 'webhooks:write'] as Scope[],
+          }),
+          open: () => ({
+            store: t.memory.store,
+            engine: t.engine,
+            management: t.memory.management,
+          }),
+          redactBodies: () => fence,
+          now: t.now,
+        }),
+      );
+      await t.push('activities', [rec('a1', { startedAtUtc: T0 })]);
+      await t.engine.tick();
+      const [d] = t.memory.deliveries();
+      type Answer = { data: { body: unknown; responseExcerpt: unknown }[] };
+      const before = (await (await app.request('/v1/webhooks/ep1/deliveries')).json()) as Answer;
+      assert.notEqual(before.data[0]!.body, null);
+
+      // The fence goes up while the page is being read.
+      const list = t.memory.store.listDeliveries.bind(t.memory.store);
+      t.memory.store.listDeliveries = async (...args) => {
+        const page = await list(...args);
+        fence = true;
+        return page;
+      };
+      const during = (await (await app.request('/v1/webhooks/ep1/deliveries')).json()) as Answer;
+      assert.equal(during.data[0]!.body, null);
+      assert.equal(during.data[0]!.responseExcerpt, null);
+
+      // And while a retry is being queued.
+      fence = false;
+      const requeue = t.memory.store.requeueDelivery.bind(t.memory.store);
+      t.memory.store.requeueDelivery = async (...args) => {
+        const ok = await requeue(...args);
+        fence = true;
+        return ok;
+      };
+      const retry = await app.request(`/v1/webhooks/ep1/deliveries/${d!.id}/retry`, {
+        method: 'POST',
+      });
+      assert.equal(retry.status, 202);
+      const retried = (await retry.json()) as { data: { body: unknown } };
+      assert.equal(retried.data.body, null);
+    } finally {
+      t.close();
+    }
+  });
+
   it('retries a failed test of a disabled endpoint', async () => {
     const t = await setup({
       endpoint: { enabled: false, disabledReason: 'failing' },
