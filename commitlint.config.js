@@ -4,7 +4,16 @@ export default {
     'scope-enum': [
       2,
       'always',
-      ['sync-server', 'sync-client', 'sync-protocol', 'server-core', 'repo', 'deps', 'release'],
+      [
+        'sync-server',
+        'sync-client',
+        'sync-protocol',
+        'server-core',
+        'data-api',
+        'repo',
+        'deps',
+        'release',
+      ],
     ],
     'scope-empty': [0],
   },

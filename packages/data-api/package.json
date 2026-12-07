@@ -1,0 +1,65 @@
+{
+  "name": "@zykeco/data-api",
+  "version": "0.16.0",
+  "description": "The Zyke REST data API: read layer, Hono routes, OpenAPI document and conformance suite shared by Zyke sync servers.",
+  "keywords": [
+    "zyke",
+    "sync",
+    "rest",
+    "api",
+    "hono"
+  ],
+  "license": "AGPL-3.0-or-later",
+  "author": "P2LS9K GmbH <office@p2ls9k.com>",
+  "homepage": "https://github.com/zykeco/sync#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zykeco/sync.git",
+    "directory": "packages/data-api"
+  },
+  "bugs": {
+    "url": "https://github.com/zykeco/sync/issues"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./conformance": {
+      "types": "./dist/conformance/index.d.ts",
+      "import": "./dist/conformance/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx --test 'test/**/*.test.ts'",
+    "clean": "rm -rf dist .tsbuildinfo",
+    "publish:dry": "npm pack --dry-run",
+    "release": "npm publish"
+  },
+  "dependencies": {
+    "@sinclair/typebox": "^0.34.0",
+    "@zykeco/server-core": "^0.16.0",
+    "@zykeco/sync-protocol": "^0.16.0"
+  },
+  "peerDependencies": {
+    "hono": "^4.12.0"
+  },
+  "devDependencies": {
+    "@libsql/client": "^0.17.3",
+    "hono": "^4.12.25",
+    "tsx": "^4.22.4"
+  }
+}

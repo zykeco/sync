@@ -1,0 +1,404 @@
+import { Type, type TSchema } from '@sinclair/typebox';
+import { COLLECTIONS, RECORD_ID_MAX_LENGTH } from '@zykeco/sync-protocol';
+
+import { API_ERROR_CODES } from '../errors.js';
+import { METRIC_VALUE_TYPES } from '../read/metric-types.js';
+import { SCOPES } from '../scopes.js';
+
+/**
+ * TypeBox schemas of every response: the source of `/v1/openapi.json`.
+ *
+ * Typed resources list the fields the API documents. Objects stay open
+ * (`additionalProperties`), because the payload schema is the app's: a field a
+ * newer app adds reaches clients without a server release. Within `/v1`
+ * documented fields are only ever added, never removed, renamed or retyped.
+ */
+
+const Nullable = <T extends TSchema>(schema: T) => Type.Union([schema, Type.Null()]);
+const Opt = <T extends TSchema>(schema: T) => Type.Optional(Nullable(schema));
+const Open = (properties: Parameters<typeof Type.Object>[0], description?: string) =>
+  Type.Object(properties, {
+    additionalProperties: true,
+    ...(description ? { description } : {}),
+  });
+
+export const IsoDate = Type.String({ format: 'date', pattern: '^\\d{4}-\\d{2}-\\d{2}$' });
+export const UtcMs = Type.Number({ description: 'UTC milliseconds since the epoch' });
+export const UnixSeconds = Type.Number({ description: 'UTC seconds since the epoch' });
+export const TzIso = Nullable(
+  Type.String({
+    description:
+      'The instant as ISO 8601 with the UTC offset the user was in then (from their timezone history); null without a history',
+  }),
+);
+export const RecordIdSchema = Type.Union(
+  [Type.Integer({ minimum: 0 }), Type.String({ minLength: 1, maxLength: RECORD_ID_MAX_LENGTH })],
+  { description: 'The record id: an integer (old app rows) or a string' },
+);
+export const CollectionName = Type.Union(
+  COLLECTIONS.map((c) => Type.Literal(c)),
+  { description: 'A synced collection' },
+);
+
+const Envelope = {
+  id: RecordIdSchema,
+  updatedAt: Type.Number({ description: 'When the app last changed the record (UTC ms)' }),
+};
+
+export const ErrorBody = Type.Object(
+  {
+    code: Type.Union(API_ERROR_CODES.map((c) => Type.Literal(c))),
+    message: Type.String(),
+    details: Type.Optional(Type.Unknown()),
+  },
+  { $id: 'Error' },
+);
+
+export const Page = <T extends TSchema>(item: T, extra: Parameters<typeof Type.Object>[0] = {}) =>
+  Type.Object({
+    data: Type.Array(item),
+    nextCursor: Nullable(
+      Type.String({ description: 'Pass as `cursor` for the next page; null on the last page' }),
+    ),
+    ...extra,
+  });
+
+export const Single = <T extends TSchema>(item: T) => Type.Object({ data: item });
+
+export const DailyMetric = Open(
+  {
+    ...Envelope,
+    isoDate: IsoDate,
+    metricKey: Type.String({
+      description:
+        'The metric. The composite scores are `ready_score`, `sleep_score` and `load_score`; the Load parts use `load_*` keys (stored `body_load_*` keys are renamed). Baselines are `<metric>_7d`, `_30d`, `_90d`.',
+    }),
+    value: Type.Number(),
+    valueType: Type.Union(
+      METRIC_VALUE_TYPES.map((v) => Type.Literal(v)),
+      { description: 'How to read `value`, inferred from the key' },
+    ),
+    createdAt: Type.Optional(Type.Number()),
+  },
+  'One metric of one day',
+);
+
+export const WeeklyMetric = Open(
+  {
+    ...Envelope,
+    weekStartIsoDate: IsoDate,
+    metricKey: Type.String(),
+    value: Type.Number(),
+    valueType: Type.Union(METRIC_VALUE_TYPES.map((v) => Type.Literal(v))),
+    metadata: Type.Optional(Type.Unknown()),
+    createdAt: Type.Optional(Type.Number()),
+  },
+  'One metric of one week',
+);
+
+const Span = Open({
+  startS: UnixSeconds,
+  endS: UnixSeconds,
+  startTz: Type.Optional(TzIso),
+  endTz: Type.Optional(TzIso),
+});
+
+export const SleepSession = Open(
+  {
+    ...Envelope,
+    isoDate: Type.String({ description: 'The day the sleep is attributed to' }),
+    type: Opt(Type.Union([Type.Literal('night'), Type.Literal('nap')])),
+    sleepOnsetS: UnixSeconds,
+    sleepOnsetTz: TzIso,
+    wakeTimeS: Opt(UnixSeconds),
+    wakeTimeTz: TzIso,
+    totalInBedS: Opt(Type.Number()),
+    totalSleepS: Opt(Type.Number()),
+    wasoS: Opt(Type.Number()),
+    wasoR: Nullable(Type.String({ description: '`wasoS` as hh:mm:ss' })),
+    sleepEfficiency: Opt(Type.Number({ description: 'Ratio 0..1' })),
+    restorativeSleepS: Opt(Type.Number()),
+    restorativeSleepR: Nullable(Type.String()),
+    sleepDeficitS: Opt(Type.Number()),
+    sleepDeficitR: Nullable(Type.String()),
+    cycles: Type.Array(
+      Open({
+        startS: UnixSeconds,
+        endS: UnixSeconds,
+        stage: Type.String({ description: 'wake, light, deep or rem' }),
+        startTz: Type.Optional(TzIso),
+        endTz: Type.Optional(TzIso),
+      }),
+    ),
+    disturbances: Type.Array(Span),
+    isManual: Opt(Type.Boolean()),
+    sleepConsistencyPct: Opt(Type.Number()),
+    sleepMeanStress: Opt(Type.Number()),
+    sleepStressBurden: Opt(Type.Number()),
+    sleepScore: Opt(Type.Number({ description: '0..100' })),
+    sleepScoreConfidence: Opt(Type.String()),
+    sleepScoreValidNights: Opt(Type.Number()),
+    binaryModelVersion: Opt(Type.String()),
+    stagesModelVersion: Opt(Type.String()),
+  },
+  'A night or a nap',
+);
+
+export const Activity = Open(
+  {
+    ...Envelope,
+    type: Opt(Type.String()),
+    source: Opt(Type.String()),
+    startedAtUtc: UtcMs,
+    startedAtTz: TzIso,
+    endedAtUtc: Opt(UtcMs),
+    endedAtTz: TzIso,
+    title: Opt(Type.String()),
+    notes: Opt(Type.String()),
+    sRpe: Opt(Type.Number()),
+    avgBpm: Opt(Type.Number()),
+    maxBpm: Opt(Type.Number()),
+    minBpm: Opt(Type.Number()),
+    calories: Opt(Type.Number({ description: 'kcal' })),
+    distanceMeters: Opt(Type.Number()),
+    elevationGainMeters: Opt(Type.Number()),
+    loadScore: Opt(Type.Number({ description: '0..100' })),
+    cardioLoad: Opt(Type.Number()),
+    movementLoad: Opt(Type.Number()),
+    trimp: Opt(Type.Number()),
+    hrZoneDistribution: Type.Optional(Type.Unknown()),
+    recoveryMinutes: Type.Optional(Type.Unknown()),
+    paceMinutes: Type.Optional(Type.Unknown()),
+    isLive: Opt(Type.Boolean()),
+    draftDetected: Opt(Type.Boolean()),
+    isDeleted: Opt(Type.Boolean()),
+    attachment: Type.Optional(
+      Nullable(
+        Open({
+          heartRate: Type.Optional(
+            Type.Array(Type.Object({ offsetMs: Type.Number(), bpm: Type.Number() })),
+          ),
+        }),
+      ),
+    ),
+  },
+  'An activity. `attachment` (the heart rate samples) only on `/activities/{id}`.',
+);
+
+export const HeartRateMinute = Open(
+  {
+    ...Envelope,
+    minuteStartUtc: UtcMs,
+    minuteStartTz: TzIso,
+    bpmMean: Opt(Type.Number()),
+    bpmMin: Opt(Type.Number()),
+    bpmMax: Opt(Type.Number()),
+    sampleCount: Opt(Type.Number()),
+    deviceId: Opt(Type.Union([Type.String(), Type.Number()])),
+  },
+  'Heart rate aggregated over one minute',
+);
+
+export const StressBurden = Open(
+  {
+    ...Envelope,
+    isoDate: IsoDate,
+    meanScore: Opt(Type.Number()),
+    peakScore: Opt(Type.Number()),
+    peakScoreUtc: Opt(UtcMs),
+    peakScoreTz: TzIso,
+    stressBurden: Opt(Type.Number()),
+    intervalsRelaxed: Opt(Type.Number()),
+    intervalsBalanced: Opt(Type.Number()),
+    intervalsElevated: Opt(Type.Number()),
+    intervalsHigh: Opt(Type.Number()),
+    intervalsScored: Opt(Type.Number()),
+    timezone: Opt(Type.String()),
+  },
+  'The stress summary of one day',
+);
+
+export const HrZones = Open(
+  {
+    ...Envelope,
+    effectiveFromIsoDate: IsoDate,
+    zone1: Opt(Type.Number()),
+    zone2: Opt(Type.Number()),
+    zone3: Opt(Type.Number()),
+    zone4: Opt(Type.Number()),
+    zone5: Opt(Type.Number()),
+  },
+  'Heart rate zone lower bounds (bpm), effective from a day',
+);
+
+const LogField = Open({});
+
+export const LogEntry = Open(
+  {
+    ...Envelope,
+    definitionId: Type.String({
+      description: 'A catalog slug (`magnesium`) or a user definition id (`usr_…`)',
+    }),
+    definitionLabel: Nullable(
+      Type.String({ description: 'The wording of a user definition; null for catalog entries' }),
+    ),
+    isoDate: IsoDate,
+    recordedAt: Nullable(UtcMs),
+    recordedAtTz: TzIso,
+    values: Type.Record(Type.String(), Type.Unknown()),
+    source: Opt(Type.String()),
+    createdAt: Opt(Type.Number()),
+  },
+  'One thing the user logged for a day',
+);
+
+export const LogDefinitions = Type.Record(
+  Type.String(),
+  Type.Object({
+    label: Nullable(Type.String()),
+    fields: Nullable(Type.Array(LogField)),
+  }),
+  {
+    description:
+      'With `include=definitions`: field metadata of the user definitions the page names, by `definitionId`. Catalog entries are not on the server.',
+  },
+);
+
+export const BodyStateEvent = Open(
+  {
+    ...Envelope,
+    type: Opt(Type.String()),
+    source: Opt(Type.String()),
+    severity: Opt(Type.Number()),
+    halfLifeDays: Opt(Type.Number()),
+    note: Opt(Type.String()),
+    startedAtUtc: UtcMs,
+    startedAtTz: TzIso,
+    endedAtUtc: Opt(UtcMs),
+    endedAtTz: TzIso,
+    confirmedAtUtc: Opt(UtcMs),
+    metadata: Type.Optional(Type.Unknown()),
+  },
+  'A body state event (illness, travel, heat stress, …)',
+);
+
+export const Vo2maxCalibration = Open(
+  {
+    ...Envelope,
+    recordedAtUtc: UtcMs,
+    recordedAtTz: TzIso,
+    weekStartIsoDate: Opt(IsoDate),
+    source: Opt(Type.String()),
+    entryMode: Opt(Type.String()),
+    calibratedValue: Opt(Type.Number({ description: 'ml/kg/min' })),
+    estimatedAtCalibration: Opt(Type.Number()),
+    offsetValue: Opt(Type.Number()),
+    confidence: Opt(Type.Number()),
+    activityId: Opt(Type.String()),
+    note: Opt(Type.String()),
+  },
+  'A VO₂max calibration',
+);
+
+export const InstantMetric = Open(
+  {
+    ...Envelope,
+    metricKey: Type.String({ description: 'The measurement kind (`weight`, `blood_pressure`, …)' }),
+    recordedAtUtc: UtcMs,
+    recordedAtTz: TzIso,
+    value: Opt(Type.Number()),
+    details: Type.Optional(Type.Unknown()),
+    source: Opt(Type.String()),
+  },
+  'A single measurement',
+);
+
+export const Timezone = Open(
+  {
+    ...Envelope,
+    timezone: Type.String({ description: 'IANA zone' }),
+    type: Opt(Type.String({ description: 'initial, travel or dst' })),
+    utcOffsetMinutes: Type.Number(),
+    effectiveFrom: UtcMs,
+  },
+  'A timezone that became active at `effectiveFrom`',
+);
+
+export const Profile = Open(
+  {
+    ...Envelope,
+    name: Opt(Type.String()),
+    birthDate: Opt(Type.String()),
+    biologicalGender: Opt(Type.String()),
+    maxHeartRate: Opt(Type.Number()),
+    maxHeartRateManually: Opt(Type.Boolean()),
+    heartRateZonesManually: Opt(Type.Boolean()),
+    sleepGoalMinutes: Opt(Type.Number()),
+    pinnedMetrics: Type.Optional(Type.Unknown()),
+    customLogDefinitions: Type.Optional(Type.Unknown()),
+    favoriteLogDefinitions: Type.Optional(Type.Unknown()),
+    sleepPlan: Type.Optional(Type.Unknown()),
+  },
+  'The user profile',
+);
+
+const NullableEnum = (values: readonly string[]) =>
+  Nullable(Type.Union(values.map((v) => Type.Literal(v))));
+
+export const Preferences = Type.Object({
+  units: Type.Object({
+    measurement: NullableEnum(['metric', 'imperial']),
+    energy: NullableEnum(['kcal', 'cal', 'kj']),
+    duration: NullableEnum(['unit', 'clock']),
+    clock: NullableEnum(['12h', '24h']),
+  }),
+  weekStartsOn: NullableEnum(['monday', 'sunday']),
+  scoreDisplayMode: NullableEnum(['numbers', 'wording', 'hide']),
+  language: Nullable(Type.String()),
+  regionLocale: Nullable(Type.String()),
+  pinnedMetrics: Nullable(Type.Array(Type.String())),
+  synced: Type.Boolean({
+    description: 'False while the app has sent no preferences; every field is then null (unknown)',
+  }),
+});
+
+export const RawRecord = Type.Object(
+  {
+    collection: CollectionName,
+    id: RecordIdSchema,
+    updatedAt: Type.Number(),
+    payloadVersion: Type.Integer(),
+    payload: Type.Record(Type.String(), Type.Unknown()),
+    attachment: Type.Optional(Type.Unknown()),
+  },
+  { description: 'A record as the app stored it (experimental: follows the app)' },
+);
+
+export const Change = Type.Object({
+  collection: CollectionName,
+  id: RecordIdSchema,
+  op: Type.Union([Type.Literal('upsert'), Type.Literal('delete')]),
+  changeSeq: Type.Integer(),
+  updatedAt: Type.Number({
+    description: 'The record time of an upsert, the deletion time of a delete',
+  }),
+  record: Type.Optional(RawRecord),
+});
+
+export const ChangesPage = Type.Object({
+  data: Type.Array(Change),
+  nextCursor: Type.String({ description: 'Always set: continue from here, now or later' }),
+  hasMore: Type.Boolean(),
+});
+
+export const CollectionInfo = Type.Object({
+  name: CollectionName,
+  count: Type.Integer(),
+  path: Type.String(),
+});
+
+export const Whoami = Type.Object({
+  server: Type.Union([Type.Literal('zyke-cloud'), Type.Literal('self-hosted')]),
+  scopes: Type.Array(Type.Union(SCOPES.map((s) => Type.Literal(s)))),
+  keyId: Type.Optional(Nullable(Type.String())),
+});
