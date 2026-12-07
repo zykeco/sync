@@ -64,7 +64,10 @@ export async function startTestApp(overrides: TestEnvOverrides = {}): Promise<Te
   const app: Hono = buildApp(db, env);
 
   return new Promise<TestContext>((resolve) => {
-    const srv: ServerType = serve({ fetch: app.fetch, port: 0 }, (info) => {
+    // Bound to 127.0.0.1, the address the tests call: a server on every
+    // interface can get a port another process already holds on 127.0.0.1,
+    // and the tests would then reach that process instead.
+    const srv: ServerType = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }, (info) => {
       const url = `http://127.0.0.1:${info.port}`;
       resolve({
         url,
