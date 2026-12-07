@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, test } from 'node:test';
+import { afterEach, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import type { Client } from '@libsql/client';
@@ -33,13 +33,26 @@ const MIGRATION_FILE = fileURLToPath(
   new URL('../../drizzle/0003_change-feed.sql', import.meta.url),
 );
 
-function tempUrl(): string {
-  return `file:${join(mkdtempSync(join(tmpdir(), 'zyke-sync-feed-')), 'sync.db')}`;
+/** Clients and temp directories a test opened; closed and removed after each test. */
+const opened: Array<{ client: Client; dir: string }> = [];
+
+function cleanup(): void {
+  for (const { client, dir } of opened.splice(0)) {
+    client.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function openDb(): Db {
+  const dir = mkdtempSync(join(tmpdir(), 'zyke-sync-feed-'));
+  const db = createDb(`file:${join(dir, 'sync.db')}`);
+  opened.push({ client: db.$client, dir });
+  return db;
 }
 
 /** A store migrated by the server's own Drizzle migrations. */
 async function migratedStore(): Promise<{ db: Db; client: Client }> {
-  const db = createDb(tempUrl());
+  const db = openDb();
   await runMigrations(db);
   return { db, client: db.$client };
 }
@@ -48,7 +61,7 @@ async function migratedStore(): Promise<{ db: Db; client: Client }> {
 async function rawStore(
   before: (client: Client) => Promise<void> = async () => {},
 ): Promise<{ db: Db; client: Client }> {
-  const db = createDb(tempUrl());
+  const db = openDb();
   const client = db.$client;
   await client.execute(PRE_FEED_RECORDS_DDL);
   await before(client);
@@ -91,6 +104,8 @@ const variants: Array<[string, () => Promise<{ db: Db; client: Client }>]> = [
 
 for (const [name, open] of variants) {
   describe(`change feed: ${name}`, () => {
+    afterEach(cleanup);
+
     let store: RecordsStore;
     let client: Client;
 
@@ -213,6 +228,8 @@ for (const [name, open] of variants) {
 }
 
 describe('change feed: backfill and parity', () => {
+  afterEach(cleanup);
+
   test('rows written before the feed existed get sequences in arrival order', async () => {
     const { client } = await rawStore(async (c) => {
       const insert = 'INSERT INTO records (collection, id, updated_at, payload, synced_at) VALUES ';

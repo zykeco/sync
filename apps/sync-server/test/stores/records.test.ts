@@ -134,6 +134,21 @@ test('wipeAll clears every collection', async () => {
   assert.equal((await db.select().from(records)).length, 0);
 });
 
+test('an in-memory store keeps working after wipeAll', async () => {
+  // libsql detaches a local connection for an interactive transaction; an
+  // in-memory store then continued on a fresh empty database ("no such table").
+  const db = createDb('file::memory:');
+  await runMigrations(db);
+  const store = createRecordsStore(db);
+
+  await store.upsertBatch('daily_metrics', [row(1, 1), row(2, 1)], Date.now());
+  assert.equal(await store.wipeAll(), 2);
+
+  assert.deepEqual(await store.upsertBatch('daily_metrics', [row(3, 1)], Date.now()), [3]);
+  assert.equal((await db.select().from(records)).length, 1);
+  db.$client.close();
+});
+
 test('upsertBatch stamps synced_at with the server-received time', async () => {
   const db = await freshDb();
   const store = createRecordsStore(db);
