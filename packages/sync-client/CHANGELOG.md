@@ -1,5 +1,12 @@
 # @zykeco/sync-client
 
+## 0.16.0
+
+### Patch Changes
+
+- Updated dependencies [[`4292107`](https://github.com/zykeco/sync/commit/429210731749f55fd15ca3cc3eb2ce446a1b2881)]:
+  - @zykeco/sync-protocol@0.16.0
+
 ## 0.15.0
 
 ### Minor Changes

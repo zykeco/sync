@@ -1,6 +1,6 @@
 {
   "name": "@zykeco/sync-server",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Self-hosted Zyke sync server (Hono + Drizzle + libsql). Imports to auto-start; ships a migrate CLI.",
   "license": "AGPL-3.0-or-later",
   "author": "P2LS9K GmbH <office@p2ls9k.com>",
@@ -55,8 +55,8 @@
     "@hono/node-server": "^2.0.4",
     "@libsql/client": "^0.17.3",
     "@sinclair/typebox": "^0.34.0",
-    "@zykeco/server-core": "^0.15.0",
-    "@zykeco/sync-protocol": "^0.15.0",
+    "@zykeco/server-core": "^0.16.0",
+    "@zykeco/sync-protocol": "^0.16.0",
     "dotenv": "^17.4.2",
     "drizzle-orm": "^0.45.2",
     "hono": "^4.12.25"
