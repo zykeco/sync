@@ -34,6 +34,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # No NPM_TOKEN: npm publishes through trusted publishing, with the
-          # job's OIDC token (`id-token: write`) and automatic provenance. Each
-          # package names zykeco/sync and release.yml as its trusted publisher
-          # on npmjs.com.
+          # job's OIDC token (`id-token: write`). Each package names zykeco/sync
+          # and release.yml as its trusted publisher on npmjs.com, with direct
+          # `npm publish` allowed. npm adds provenance automatically only while
+          # this repository is public, so a release without an attestation is
+          # not a failed release.
