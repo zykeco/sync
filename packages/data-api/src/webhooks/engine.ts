@@ -410,8 +410,9 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
    *    bounded by the timeout, the score visibility last), then the request,
    *    then the result. Wipe purges, endpoint changes and writes that may hide
    *    the score run in the exclusive section, so none of them can commit
-   *    between the final check and the send; every await in the section is
-   *    bounded (store reads, `hold`, the send timeout).
+   *    between the final check and the send. `hold` and the request are
+   *    bounded by the timeout; the store reads and the result write are
+   *    bounded only by the store adapters' own database deadlines.
    *
    * `onEndpointDisabled` runs after the gate is released, bounded too.
    */

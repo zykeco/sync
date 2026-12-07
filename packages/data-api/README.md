@@ -100,8 +100,10 @@ await gate.exclusive(() => pushRecords('user_profile', rows));
 ```
 
 An attempt checks the delivery, the endpoint and the score visibility a last time inside the gate,
-right before the send, with the visibility read last. Inside the gate it awaits only store reads,
-`hold` and the request, each bounded by the timeout. `validateTarget` (an optional pre-check, a
+right before the send, with the visibility read last. Inside the gate it awaits only `hold` and the
+request, both bounded by the engine timeout, and the store reads and the attempt-result write, which
+the engine does not bound: give the `WebhookStore` and records clients their own database deadlines
+(query and lock timeouts), as they bound how long a purge may wait. `validateTarget` (an optional pre-check, a
 refusal is a failed attempt) runs before the gate and `onEndpointDisabled` after it, both bounded
 too, so a stalled callback never blocks a purge. `validateTarget` cannot bind its answer to the
 connection the transport opens, so it never replaces a guarded `fetch`.
