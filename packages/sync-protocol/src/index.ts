@@ -7,3 +7,4 @@ export * from './schemas/record.js';
 export * from './schemas/user-profile.js';
 export * from './schemas/wipe.js';
 export * from './errors.js';
+export * from './text.js';

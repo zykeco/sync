@@ -264,7 +264,7 @@ export function buildTools(db: Db): ToolDefinition[] {
     {
       name: 'list_assessments',
       description:
-        "List weekly Assessment snapshots. The Assessment rates habits and fitness markers against reference values for the user's age and sex on a scale from -5.0 to +5.0 (0 meets the reference, positive is rated more favourably than the reference, negative less favourably), with a trend over the last 4 weeks and per-metric ratings. One row per Monday (weekStartIsoDate), newest first. Filter with from/to (YYYY-MM-DD, inclusive). Each week nests its per-metric rows unless includeMetrics is false; metric limits them to the given metric keys, and includeReferences adds each metric's reference anchors and their source. limit is " +
+        "List weekly Assessment snapshots. The Assessment rates habits and fitness markers against reference values for the user's age and sex on a scale from -5.0 to +5.0 (0 meets the reference, positive is rated more favourably than the reference, negative less favourably), with a trend over the last 4 weeks and per-metric ratings. One row per Monday (weekStartIsoDate), newest first. Filter with from/to (YYYY-MM-DD, inclusive). Each week nests its per-metric rows unless includeMetrics is false; metric limits them to the given metric keys (it filters the nested rows, never the snapshots), and includeReferences adds each metric's reference anchors and their source. limit is " +
         `${MCP_ASSESSMENT_DEFAULT_LIMIT} by default, at most ${MCP_ASSESSMENT_MAX_LIMIT_WITH_METRICS} with the metrics nested and ${MCP_ASSESSMENT_MAX_LIMIT} without. ` +
         'It is not a biological age, a health status or a risk; never present it or its per-metric ratings as one.',
       inputSchema: Type.Object(

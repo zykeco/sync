@@ -6,6 +6,7 @@ import {
   ASSESSMENT_TRENDS,
   assessmentMetricRecordId,
   metricBelongsToSnapshot,
+  joinOr,
   parseAssessmentAnchors,
   readAssessmentMetric,
   readAssessmentSnapshot,
@@ -170,5 +171,14 @@ describe('parseAssessmentAnchors', () => {
     for (const value of ['{nope', '"anchors"', '[1,2]', '3', 3, [1], null, undefined]) {
       assert.equal(parseAssessmentAnchors(value), null, JSON.stringify(value));
     }
+  });
+});
+
+describe('joinOr', () => {
+  it('joins a vocabulary as "a, b or c"', () => {
+    assert.equal(joinOr(['a', 'b', 'c']), 'a, b or c');
+    assert.equal(joinOr(['a', 'b']), 'a or b');
+    assert.equal(joinOr(['a']), 'a');
+    assert.equal(joinOr([]), '');
   });
 });

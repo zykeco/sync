@@ -5,6 +5,7 @@ import {
   ASSESSMENT_DOMAINS,
   ASSESSMENT_TRENDS,
   COLLECTIONS,
+  joinOr,
   RECORD_ID_MAX_LENGTH,
 } from '@zykeco/sync-protocol';
 
@@ -313,8 +314,7 @@ const Str = Opt(Type.String());
 
 /** "`a`, `b` or `c`": a vocabulary from `@zykeco/sync-protocol`, so the docs never drift from it. */
 function oneOf(values: readonly string[]): string {
-  const codes = values.map((v) => `\`${v}\``);
-  return `${codes.slice(0, -1).join(', ')} or ${codes.at(-1)}`;
+  return joinOr(values.map((v) => `\`${v}\``));
 }
 
 export const AssessmentSnapshot = Open(

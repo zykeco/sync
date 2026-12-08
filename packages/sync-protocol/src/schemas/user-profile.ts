@@ -1,5 +1,6 @@
 import { Type, type Static } from '@sinclair/typebox';
 
+import { joinOr } from '../text.js';
 import { ASSESSMENT_BANDS } from './assessment.js';
 
 /**
@@ -330,17 +331,15 @@ const SCORE_GUIDANCE: Record<ScoreDisplayMode, string> = {
   hide: `The user has hidden the Ready Score. Never state, imply or refer to a Ready Score value, band or trend, and do not offer to look it up; its rows are already withheld from tool results. Sleep and Load remain available but must be described with ${BAND_WORDS} — never as numbers, and never with a numeric target range.`,
 };
 
+const ASSESSMENT_BAND_WORDS = joinOr(ASSESSMENT_BANDS.map((band) => band.replaceAll('_', ' ')));
+const ASSESSMENT_LIMIT = 'Never turn it into an age result or a risk statement.';
+const ASSESSMENT_AS_WORD = `Describe the weekly Assessment with its band word (${ASSESSMENT_BAND_WORDS}) rather than its signed value. ${ASSESSMENT_LIMIT}`;
+
 /**
  * The weekly Assessment is not one of the composite scores: hiding the Ready
  * Score never withholds it. It follows the same choice between a number and a
  * word, so its line sits right after the score line.
  */
-const ASSESSMENT_BAND_WORDS = (() => {
-  const words = ASSESSMENT_BANDS.map((band) => band.replaceAll('_', ' '));
-  return `${words.slice(0, -1).join(', ')} or ${words.at(-1)}`;
-})();
-const ASSESSMENT_LIMIT = 'Never turn it into an age result or a risk statement.';
-const ASSESSMENT_AS_WORD = `Describe the weekly Assessment with its band word (${ASSESSMENT_BAND_WORDS}) rather than its signed value. ${ASSESSMENT_LIMIT}`;
 const ASSESSMENT_GUIDANCE: Record<ScoreDisplayMode, string> = {
   numbers: `The weekly Assessment (-5.0 to +5.0, 0 meets the reference for the user's age and sex) may be given as its signed value with one decimal, e.g. +2.4, together with its band word. ${ASSESSMENT_LIMIT}`,
   wording: ASSESSMENT_AS_WORD,

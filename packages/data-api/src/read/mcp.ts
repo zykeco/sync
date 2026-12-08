@@ -24,13 +24,6 @@ import { METRIC_KEY_COLLECTIONS, metricKeyAliases, withCanonicalMetricKey } from
 import { inferValueType } from './metric-types.js';
 import { assessmentAnchors, finiteOrNull, flag } from './normalize.js';
 
-/** The two fields the protocol's pairing rule reads, from a lifted row (stored values, so narrowed here). */
-function pairing(row: McpRow): { weekStartIsoDate: string; computedAtUtc: number | null } {
-  return {
-    weekStartIsoDate: String(row.weekStartIsoDate),
-    computedAtUtc: finiteOrNull(row.computedAtUtc),
-  };
-}
 import { hiddenScoreFilter } from './preferences.js';
 import { loadUserPreferences } from './profile.js';
 import { RECORD_COLUMNS, recordOf, type RecordRow } from './records.js';
@@ -138,7 +131,11 @@ export interface McpAssessmentArgs {
    * never pairs a new score with the previous inputs.
    */
   includeMetrics?: boolean | undefined;
-  /** Nest only these metrics (exact `metricKey`s); all when absent or empty. */
+  /**
+   * Nest only these metrics (exact `metricKey`s); all when absent or empty.
+   * Filters the nested rows only, never the snapshots, so it does nothing
+   * with `includeMetrics: false`.
+   */
   metric?: readonly string[] | undefined;
   /**
    * Keep `anchors` and `source` on the nested rows (default false): the
@@ -233,6 +230,14 @@ function limitOf(n: number | undefined): number {
 /** MCP's row shape: the payload lifted next to the envelope `id` (a payload `id` wins). */
 function lift(r: RecordRow): McpRow {
   return { id: r.id, ...r.payload };
+}
+
+/** The two fields the protocol's pairing rule reads, from a lifted row (stored values, so narrowed here). */
+function pairing(row: McpRow): { weekStartIsoDate: string; computedAtUtc: number | null } {
+  return {
+    weekStartIsoDate: String(row.weekStartIsoDate),
+    computedAtUtc: finiteOrNull(row.computedAtUtc),
+  };
 }
 
 interface Query {
