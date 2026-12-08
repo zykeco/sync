@@ -5,7 +5,10 @@ import { Type, type Static } from '@sinclair/typebox';
  *
  * The Assessment rates habits and fitness markers against reference values for
  * the user's age and sex on a scale from -5.0 to +5.0: 0 meets the reference,
- * plus is above it, minus below. The app computes it on the device every Monday
+ * positive is rated more favourably than the reference, negative less
+ * favourably (for a `lower` metric such as resting heart rate that is a raw
+ * value below the reference, for a `band` metric one inside the band). The app
+ * computes it on the device every Monday
  * and mirrors two collections:
  *
  * - `assessment_snapshots`: one row per Monday, id = `weekStartIsoDate`. The
@@ -62,7 +65,7 @@ export const AssessmentSnapshotPayload = Type.Object(
     /** When the device computed it (Unix ms). */
     computedAtUtc: NullableNumber,
     algoVersion: Type.Optional(Type.Union([Type.String(), Type.Number(), Type.Null()])),
-    referenceVersion: NullableString,
+    referenceVersion: Type.Optional(Type.Union([Type.String(), Type.Number(), Type.Null()])),
     /** Calendar days since the first day with data, at the snapshot. */
     daysOfData: NullableNumber,
     /** Days in the long window: whole weeks, 56 to 182. */
@@ -274,6 +277,24 @@ export function readAssessmentSnapshot(payload: unknown): AssessmentSnapshotRead
   };
 }
 
+/**
+ * A metric row's `anchors` as an object, also when the app sent it as JSON
+ * text; null for anything else (malformed text, a scalar, an array). The one
+ * parser for the rule: the REST and MCP readers of `@zykeco/data-api` present
+ * the object as sent through it, {@link readAssessmentMetric} narrows it further.
+ */
+export function parseAssessmentAnchors(value: unknown): Record<string, unknown> | null {
+  let parsed = value;
+  if (typeof value === 'string') {
+    try {
+      parsed = JSON.parse(value) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  return isPlainObject(parsed) ? parsed : null;
+}
+
 function readAnchors(value: unknown): AssessmentAnchorsRead | null {
   if (!isPlainObject(value)) return null;
   return {
@@ -296,14 +317,6 @@ export function readAssessmentMetric(payload: unknown): AssessmentMetricRead | n
   const weekStartIsoDate = pickWeek(payload);
   const metricKey = pickString(payload, 'metricKey');
   if (weekStartIsoDate === null || metricKey === null) return null;
-  let anchors: unknown = payload.anchors;
-  if (typeof anchors === 'string') {
-    try {
-      anchors = JSON.parse(anchors) as unknown;
-    } catch {
-      anchors = null;
-    }
-  }
   return {
     weekStartIsoDate,
     metricKey,
@@ -321,7 +334,7 @@ export function readAssessmentMetric(payload: unknown): AssessmentMetricRead | n
     method: pickString(payload, 'method'),
     confidence: pickNumber(payload, 'confidence'),
     weight: pickNumber(payload, 'weight'),
-    anchors: readAnchors(anchors),
+    anchors: readAnchors(parseAssessmentAnchors(payload.anchors)),
     source: pickString(payload, 'source'),
   };
 }

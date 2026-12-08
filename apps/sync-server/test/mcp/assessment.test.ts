@@ -133,11 +133,11 @@ describe('Assessment collections over sync, MCP and REST', () => {
     const { tools } = body.result as { tools: { name: string; description: string }[] };
     assert.equal(
       tools.find((t) => t.name === 'list_assessments')?.description,
-      "List weekly Assessment snapshots. The Assessment rates habits and fitness markers against reference values for the user's age and sex on a scale from -5.0 to +5.0 (0 meets the reference, positive is rated more favourably than the reference, negative less favourably), with a trend over the last 4 weeks and per-metric ratings. One row per Monday (weekStartIsoDate). Filter with from/to (YYYY-MM-DD, inclusive); set includeMetrics to false to omit the per-metric rows. It is not a biological age, a health status or a risk; never present it or its per-metric ratings as one.",
+      "List weekly Assessment snapshots. The Assessment rates habits and fitness markers against reference values for the user's age and sex on a scale from -5.0 to +5.0 (0 meets the reference, positive is rated more favourably than the reference, negative less favourably), with a trend over the last 4 weeks and per-metric ratings. One row per Monday (weekStartIsoDate), newest first. Filter with from/to (YYYY-MM-DD, inclusive). Each week nests its per-metric rows unless includeMetrics is false; metric limits them to the given metric keys, and includeReferences adds each metric's reference anchors and their source. limit is 26 by default, at most 52 with the metrics nested and 200 without. It is not a biological age, a health status or a risk; never present it or its per-metric ratings as one.",
     );
   });
 
-  it('states the interpretation limit without a synced profile or score display mode', async () => {
+  it('answers without instructions or preferences when no profile is synced (the description carries the limit)', async () => {
     // No user_profile is pushed here, so there is no preference guidance: the
     // limit reaches the client through the tool description alone.
     const init = await callMcp(ctx.url, token, 'initialize');
@@ -149,16 +149,6 @@ describe('Assessment collections over sync, MCP and REST', () => {
     };
     assert.equal(result.content.length, 1);
     assert.equal('userPreferences' in result.structuredContent, false);
-
-    const { body } = await callMcp(ctx.url, token, 'tools/list');
-    const { tools } = body.result as { tools: { name: string; description: string }[] };
-    const description = tools.find((t) => t.name === 'list_assessments')?.description ?? '';
-    assert.ok(
-      description.includes(
-        'It is not a biological age, a health status or a risk; never present it or its per-metric ratings as one.',
-      ),
-      description,
-    );
   });
 
   it('list_assessments answers newest first with the metrics nested', async () => {
@@ -178,7 +168,19 @@ describe('Assessment collections over sync, MCP and REST', () => {
       metrics.map((m) => m.metricKey),
       ['rhr', 'steps'],
     );
+    assert.equal('anchors' in metrics[0]!, false);
+    assert.equal('source' in metrics[0]!, false);
+  });
+
+  it('list_assessments adds the references on request and filters the metrics', async () => {
+    const result = await tool({ includeReferences: true, metric: ['rhr'] });
+    const metrics = result.structuredContent!.rows[0]!.metrics as Record<string, unknown>[];
+    assert.deepEqual(
+      metrics.map((m) => m.metricKey),
+      ['rhr'],
+    );
     assert.deepEqual(metrics[0]!.anchors, ANCHORS);
+    assert.equal(metrics[0]!.source, 'Reference draft');
   });
 
   it('list_assessments filters by week and can leave the metrics out', async () => {
@@ -192,8 +194,8 @@ describe('Assessment collections over sync, MCP and REST', () => {
     assert.equal((await tool({ limit: 1 })).structuredContent!.rows.length, 1);
   });
 
-  it('list_assessments rejects a malformed date, a limit over 200 and unknown arguments', async () => {
-    for (const args of [{ from: '30.11.2026' }, { limit: 201 }, { weeks: 4 }]) {
+  it('list_assessments rejects a malformed date, a limit over 200, an empty metric list and unknown arguments', async () => {
+    for (const args of [{ from: '30.11.2026' }, { limit: 201 }, { weeks: 4 }, { metric: [] }]) {
       const body = await call(args);
       assert.equal((body.error as { code: number }).code, -32602, JSON.stringify(args));
     }

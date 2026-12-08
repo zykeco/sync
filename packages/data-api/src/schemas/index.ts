@@ -1,5 +1,12 @@
 import { Type, type TSchema } from '@sinclair/typebox';
-import { COLLECTIONS, RECORD_ID_MAX_LENGTH } from '@zykeco/sync-protocol';
+import {
+  ASSESSMENT_BANDS,
+  ASSESSMENT_DIRECTIONS,
+  ASSESSMENT_DOMAINS,
+  ASSESSMENT_TRENDS,
+  COLLECTIONS,
+  RECORD_ID_MAX_LENGTH,
+} from '@zykeco/sync-protocol';
 
 import { API_ERROR_CODES } from '../errors.js';
 import { METRIC_VALUE_TYPES } from '../read/metric-types.js';
@@ -304,11 +311,22 @@ export const Vo2maxCalibration = Open(
 const Num = Opt(Type.Number());
 const Str = Opt(Type.String());
 
+/** "`a`, `b` or `c`": a vocabulary from `@zykeco/sync-protocol`, so the docs never drift from it. */
+function oneOf(values: readonly string[]): string {
+  const codes = values.map((v) => `\`${v}\``);
+  return `${codes.slice(0, -1).join(', ')} or ${codes.at(-1)}`;
+}
+
 export const AssessmentSnapshot = Open(
   {
     ...Envelope,
     weekStartIsoDate: IsoDate,
-    computedAtUtc: Opt(UtcMs),
+    computedAtUtc: Opt(
+      Type.Number({
+        description:
+          'When the app computed this snapshot (UTC ms); the metric rows of the same computation carry the same value',
+      }),
+    ),
     algoVersion: Opt(Type.Union([Type.String(), Type.Number()])),
     referenceVersion: Opt(Type.Union([Type.String(), Type.Number()])),
     daysOfData: Num,
@@ -318,17 +336,17 @@ export const AssessmentSnapshot = Open(
     score: Opt(
       Type.Number({
         description:
-          '-5.0 to +5.0, unrounded: 0 meets the reference for age and sex, plus is above it, minus below',
+          '-5.0 to +5.0, unrounded: 0 meets the reference for age and sex, positive is rated more favourably than the reference, negative less favourably',
       }),
     ),
     scoreShort: Opt(Type.Number({ description: 'The same score over the last 28 days' })),
     scorePrev: Opt(Type.Number({ description: 'The same score over the weeks before them' })),
     band: Opt(
       Type.String({
-        description: '`well_ahead`, `ahead`, `on_track`, `room_to_grow` or `day_one`',
+        description: oneOf(ASSESSMENT_BANDS),
       }),
     ),
-    trendState: Opt(Type.String({ description: '`improving`, `steady` or `declining`' })),
+    trendState: Opt(Type.String({ description: oneOf(ASSESSMENT_TRENDS) })),
     calibrating: Opt(Type.Boolean({ description: 'True while the score is provisional' })),
     bodyTier: Num,
   },
@@ -351,8 +369,8 @@ export const AssessmentMetric = Open(
           'The `computedAtUtc` of the snapshot this row was computed with (UTC ms). Snapshots and metrics sync separately, so a row belongs to a snapshot of the same week only when the two values are equal; a missing or different value is another computation of that week',
       }),
     ),
-    domain: Opt(Type.String({ description: '`sleep`, `activity`, `fitness` or `body`' })),
-    direction: Opt(Type.String({ description: '`higher`, `lower` or `band`' })),
+    domain: Opt(Type.String({ description: oneOf(ASSESSMENT_DOMAINS) })),
+    direction: Opt(Type.String({ description: oneOf(ASSESSMENT_DIRECTIONS) })),
     rawLong: Num,
     rawShort: Num,
     rawPrev: Num,

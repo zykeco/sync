@@ -1,3 +1,5 @@
+import { parseAssessmentAnchors } from '@zykeco/sync-protocol';
+
 /**
  * Typed resources present the app's payloads in one consistent shape: payload
  * fields lifted next to the record's `id` and `updatedAt`, JSON stored as text
@@ -17,15 +19,10 @@ export function jsonText(value: unknown): unknown {
 
 /**
  * An Assessment metric's `anchors`: the object as sent, also when the app sent
- * it as JSON text; null for anything else (malformed text, a scalar, an array),
- * so a row always carries the object-or-null the schema documents.
+ * it as JSON text; null for anything else. The protocol's parser, so REST, MCP
+ * and the protocol's own reader apply one rule.
  */
-export function assessmentAnchors(value: unknown): Record<string, unknown> | null {
-  const parsed = typeof value === 'string' ? jsonText(value) : value;
-  return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-    ? (parsed as Record<string, unknown>)
-    : null;
-}
+export const assessmentAnchors = parseAssessmentAnchors;
 
 /** A 0/1 (or boolean) flag as a boolean; null when absent or not a flag. */
 export function flag(value: unknown): boolean | null {

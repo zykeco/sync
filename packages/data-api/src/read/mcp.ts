@@ -1,6 +1,7 @@
 import {
   hasUserPreferences,
   isCollection,
+  metricBelongsToSnapshot,
   readLogEntry,
   renderPreferenceInstructions,
   type LogDefinitionRead,
@@ -22,6 +23,14 @@ import { readInContext, type ReadContext } from './context.js';
 import { METRIC_KEY_COLLECTIONS, metricKeyAliases, withCanonicalMetricKey } from './metric-keys.js';
 import { inferValueType } from './metric-types.js';
 import { assessmentAnchors, finiteOrNull, flag } from './normalize.js';
+
+/** The two fields the protocol's pairing rule reads, from a lifted row (stored values, so narrowed here). */
+function pairing(row: McpRow): { weekStartIsoDate: string; computedAtUtc: number | null } {
+  return {
+    weekStartIsoDate: String(row.weekStartIsoDate),
+    computedAtUtc: finiteOrNull(row.computedAtUtc),
+  };
+}
 import { hiddenScoreFilter } from './preferences.js';
 import { loadUserPreferences } from './profile.js';
 import { RECORD_COLUMNS, recordOf, type RecordRow } from './records.js';
@@ -129,12 +138,26 @@ export interface McpAssessmentArgs {
    * never pairs a new score with the previous inputs.
    */
   includeMetrics?: boolean | undefined;
-  /** Snapshots, newest first (default 26, at most 200). */
+  /** Nest only these metrics (exact `metricKey`s); all when absent or empty. */
+  metric?: readonly string[] | undefined;
+  /**
+   * Keep `anchors` and `source` on the nested rows (default false): the
+   * reference values and their citation, the largest and most repeated part of
+   * a row, which an answer about the ratings does not need.
+   */
+  includeReferences?: boolean | undefined;
+  /**
+   * Snapshots, newest first (default 26; at most 52 with the metrics nested,
+   * 200 without them).
+   */
   limit?: number | undefined;
 }
 
 export const MCP_ASSESSMENT_DEFAULT_LIMIT = 26;
+/** Without the metrics: one small row per week. */
 export const MCP_ASSESSMENT_MAX_LIMIT = 200;
+/** With the metrics nested (some 20 rows per week), a year at most, to keep the answer within an AI client's context. */
+export const MCP_ASSESSMENT_MAX_LIMIT_WITH_METRICS = 52;
 
 export type McpRow = Record<string, unknown>;
 
@@ -577,31 +600,44 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
     },
 
     async listAssessments(args) {
+      const includeMetrics = args.includeMetrics ?? true;
+      const includeReferences = args.includeReferences ?? false;
       const requested = args.limit ?? MCP_ASSESSMENT_DEFAULT_LIMIT;
-      const limit = Math.min(Math.max(1, requested), MCP_ASSESSMENT_MAX_LIMIT);
-      const week = jx('weekStartIsoDate');
+      const max = includeMetrics ? MCP_ASSESSMENT_MAX_LIMIT_WITH_METRICS : MCP_ASSESSMENT_MAX_LIMIT;
+      const limit = Math.min(Math.max(1, requested), max);
+      const weekExpr = jx('weekStartIsoDate');
       const snapshotWhere = and(
         frag(`collection = ${collectionLiteral('assessment_snapshots')}`),
-        frag(`${week} IS NOT NULL`),
-        when(args.from, () => frag(`${week} >= ?`, args.from!)),
-        when(args.to, () => frag(`${week} <= ?`, args.to!)),
+        frag(`${weekExpr} IS NOT NULL`),
+        when(args.from, () => frag(`${weekExpr} >= ?`, args.from!)),
+        when(args.to, () => frag(`${weekExpr} <= ?`, args.to!)),
       );
+      // `id` breaks a tie between two records of one week (an id that differs
+      // from the payload week), as the REST lists and the index do.
+      const page = `${snapshotWhere.sql} ORDER BY ${weekExpr} DESC, id DESC LIMIT ?`;
       const snapshots: SqlStatement = {
-        sql: `SELECT ${RECORD_COLUMNS} FROM records WHERE ${snapshotWhere.sql} ORDER BY ${week} DESC LIMIT ?`,
+        sql: `SELECT ${RECORD_COLUMNS} FROM records WHERE ${page}`,
         args: [...snapshotWhere.args, limit],
       };
+      const metricKeys = [...new Set(args.metric ?? [])];
+      const metricWhere = and(
+        frag(`collection = ${collectionLiteral('assessment_metrics')}`),
+        frag(
+          `${weekExpr} IN (SELECT ${weekExpr} FROM records WHERE ${page})`,
+          ...snapshotWhere.args,
+          limit,
+        ),
+        when(metricKeys.length > 0 ? metricKeys : undefined, () =>
+          frag(`${jx('metricKey')} IN (${marks(metricKeys.length)})`, ...metricKeys),
+        ),
+      );
       // The metric rows of exactly the weeks on the page, read in the same
       // transaction, so a week the app rewrites between two reads cannot pair
       // one week's snapshot with another computation's metrics.
       const metrics: SqlStatement = {
-        sql:
-          `SELECT ${RECORD_COLUMNS} FROM records` +
-          ` WHERE collection = ${collectionLiteral('assessment_metrics')}` +
-          ` AND ${week} IN (SELECT ${week} FROM records WHERE ${snapshotWhere.sql} ORDER BY ${week} DESC LIMIT ?)` +
-          ` ORDER BY ${week} DESC, ${jx('metricKey')} ASC`,
-        args: [...snapshotWhere.args, limit],
+        sql: `SELECT ${RECORD_COLUMNS} FROM records WHERE ${metricWhere.sql} ORDER BY ${weekExpr} DESC, ${jx('metricKey')} ASC, id ASC`,
+        args: metricWhere.args,
       };
-      const includeMetrics = args.includeMetrics ?? true;
       const { ctx, results } = await readInContext(
         client,
         includeMetrics ? [snapshots, metrics] : [snapshots],
@@ -609,7 +645,12 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
       const byWeek = new Map<string, McpRow[]>();
       for (const r of (results[1] ?? []).map(recordOf)) {
         const row = lift(r);
-        if (Object.hasOwn(row, 'anchors')) row.anchors = assessmentAnchors(row.anchors);
+        if (includeReferences) {
+          if (Object.hasOwn(row, 'anchors')) row.anchors = assessmentAnchors(row.anchors);
+        } else {
+          delete row.anchors;
+          delete row.source;
+        }
         const key = String(row.weekStartIsoDate);
         const list = byWeek.get(key);
         if (list) list.push(row);
@@ -620,14 +661,11 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
         if (Object.hasOwn(row, 'calibrating')) row.calibrating = flag(row.calibrating);
         if (includeMetrics) {
           // Snapshots and metrics sync separately, so a recompute of a week can
-          // land its snapshot before its metrics. A row is shown only with the
-          // computation it came from: the same `computedAtUtc`, present on both.
-          const computedAt = finiteOrNull(row.computedAtUtc);
-          const week = byWeek.get(String(row.weekStartIsoDate)) ?? [];
-          row.metrics =
-            computedAt === null
-              ? []
-              : week.filter((m) => finiteOrNull(m.computedAtUtc) === computedAt);
+          // land its snapshot before its metrics: the protocol's pairing rule
+          // shows a row only with the computation it came from.
+          const snapshot = pairing(row);
+          const weekMetrics = byWeek.get(String(row.weekStartIsoDate)) ?? [];
+          row.metrics = weekMetrics.filter((m) => metricBelongsToSnapshot(pairing(m), snapshot));
         }
         return row;
       });

@@ -1,5 +1,7 @@
 import { Type, type Static } from '@sinclair/typebox';
 
+import { ASSESSMENT_BANDS } from './assessment.js';
+
 /**
  * The one payload shape this package types.
  *
@@ -333,12 +335,16 @@ const SCORE_GUIDANCE: Record<ScoreDisplayMode, string> = {
  * Score never withholds it. It follows the same choice between a number and a
  * word, so its line sits right after the score line.
  */
+const ASSESSMENT_BAND_WORDS = (() => {
+  const words = ASSESSMENT_BANDS.map((band) => band.replaceAll('_', ' '));
+  return `${words.slice(0, -1).join(', ')} or ${words.at(-1)}`;
+})();
+const ASSESSMENT_LIMIT = 'Never turn it into an age result or a risk statement.';
+const ASSESSMENT_AS_WORD = `Describe the weekly Assessment with its band word (${ASSESSMENT_BAND_WORDS}) rather than its signed value. ${ASSESSMENT_LIMIT}`;
 const ASSESSMENT_GUIDANCE: Record<ScoreDisplayMode, string> = {
-  numbers:
-    "The weekly Assessment (-5.0 to +5.0, 0 meets the reference for the user's age and sex) may be given as its signed value with one decimal, e.g. +2.4, together with its band word. Never turn it into an age result or a risk statement.",
-  wording:
-    'Describe the weekly Assessment with its band word (well ahead, ahead, on track, room to grow or day one) rather than its signed value. Never turn it into an age result or a risk statement.',
-  hide: 'Describe the weekly Assessment with its band word (well ahead, ahead, on track, room to grow or day one) rather than its signed value. Never turn it into an age result or a risk statement.',
+  numbers: `The weekly Assessment (-5.0 to +5.0, 0 meets the reference for the user's age and sex) may be given as its signed value with one decimal, e.g. +2.4, together with its band word. ${ASSESSMENT_LIMIT}`,
+  wording: ASSESSMENT_AS_WORD,
+  hide: ASSESSMENT_AS_WORD,
 };
 
 /**

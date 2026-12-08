@@ -485,8 +485,18 @@ describe('createMcpReader', () => {
         newest.map((m) => m.id),
         ['rhr:2026-12-07', 'steps:2026-12-07'],
       );
+      // The references (anchors and their citation) stay off unless asked for.
+      assert.equal('anchors' in newest[0]!, false);
+      assert.equal('source' in newest[0]!, false);
+      const withRefs = (await reader.listAssessments({ includeReferences: true })).result.rows;
       // Anchors the app sent as text arrive as an object.
-      assert.deepEqual(newest[0]!.anchors, anchors);
+      assert.deepEqual((withRefs[0]!.metrics as Record<string, unknown>[])[0]!.anchors, anchors);
+
+      const onlySteps = (await reader.listAssessments({ metric: ['steps', 'steps'] })).result.rows;
+      assert.deepEqual(
+        (onlySteps[0]!.metrics as Record<string, unknown>[]).map((m) => m.id),
+        ['steps:2026-12-07'],
+      );
 
       const page = (
         await reader.listAssessments({ from: '2026-11-23', to: '2026-12-07', limit: 2 })
@@ -571,7 +581,8 @@ describe('createMcpReader', () => {
           }),
         ),
       );
-      const [row] = (await createMcpReader(s.client).listAssessments({})).result.rows;
+      const [row] = (await createMcpReader(s.client).listAssessments({ includeReferences: true }))
+        .result.rows;
       const metrics = row!.metrics as Record<string, unknown>[];
       assert.deepEqual(
         metrics.map((m) => [m.metricKey, m.anchors]),
@@ -582,7 +593,7 @@ describe('createMcpReader', () => {
     }
   });
 
-  it('caps the Assessment page at 200 and defaults to 26', async () => {
+  it('caps the Assessment page at 52 with the metrics, 200 without, and defaults to 26', async () => {
     const s = await createTestStore();
     try {
       const day = (i: number) => new Date(Date.UTC(2020, 0, 6) + i * 7 * 86_400_000);
@@ -594,7 +605,11 @@ describe('createMcpReader', () => {
       );
       const reader = createMcpReader(s.client);
       assert.equal((await reader.listAssessments({})).result.rows.length, 26);
-      assert.equal((await reader.listAssessments({ limit: 500 })).result.rows.length, 200);
+      assert.equal((await reader.listAssessments({ limit: 500 })).result.rows.length, 52);
+      assert.equal(
+        (await reader.listAssessments({ limit: 500, includeMetrics: false })).result.rows.length,
+        200,
+      );
     } finally {
       s.close();
     }

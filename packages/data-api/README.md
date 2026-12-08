@@ -93,7 +93,15 @@ collections, so a recompute of a week can land its snapshot before its metrics. 
 belongs to a snapshot only when both have the same `weekStartIsoDate` and the same
 `computedAtUtc`; leave out rows with a missing or different `computedAtUtc`
 (`metricBelongsToSnapshot` of `@zykeco/sync-protocol` applies the rule). The MCP read
-`listAssessments` nests only the rows that pass it.
+`listAssessments` nests only the rows that pass it, through the same helper. Its nested rows leave
+out `anchors` and `source` unless `includeReferences` is set, `metric` limits them to the given
+keys, and a page holds at most 52 weeks with the metrics nested (200 without).
+
+REST and MCP answer the payload as stored, on purpose: payloads are open, so a field a newer app
+adds reaches clients without a release. They only parse `anchors` to an object or null (the
+protocol's `parseAssessmentAnchors`) and present `calibrating` as a boolean. A client that wants
+every field narrowed to its documented type reads rows through `readAssessmentSnapshot` and
+`readAssessmentMetric`.
 
 ## Webhooks
 

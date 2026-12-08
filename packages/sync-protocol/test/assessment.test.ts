@@ -6,6 +6,7 @@ import {
   ASSESSMENT_TRENDS,
   assessmentMetricRecordId,
   metricBelongsToSnapshot,
+  parseAssessmentAnchors,
   readAssessmentMetric,
   readAssessmentSnapshot,
 } from '../src/index.js';
@@ -158,5 +159,16 @@ describe('assessment constants', () => {
   it('lists the five bands and three trends', () => {
     assert.equal(ASSESSMENT_BANDS.length, 5);
     assert.deepEqual([...ASSESSMENT_TRENDS], ['improving', 'steady', 'declining']);
+  });
+});
+
+describe('parseAssessmentAnchors', () => {
+  it('reads an object as sent, JSON text of an object parsed, anything else as null', () => {
+    const anchors = { mLow: 78, zLow: 64, pLow: 52, extra: 'kept' };
+    assert.deepEqual(parseAssessmentAnchors(anchors), anchors);
+    assert.deepEqual(parseAssessmentAnchors(JSON.stringify(anchors)), anchors);
+    for (const value of ['{nope', '"anchors"', '[1,2]', '3', 3, [1], null, undefined]) {
+      assert.equal(parseAssessmentAnchors(value), null, JSON.stringify(value));
+    }
   });
 });
