@@ -66,19 +66,20 @@ mode and the guidance under another. `isMcpRead(value)` tells such an answer fro
 
 ## Endpoints
 
-| Endpoint                                                                                | Notes                                                        |
-| --------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `GET /v1/data/collections`                                                              | collections with record counts                               |
-| `GET /v1/data/daily-metrics`, `weekly-metrics`                                          | `from`, `to` (ISO dates, inclusive), `metric` (repeatable)   |
-| `GET /v1/data/sleep-sessions`, `/{id}`                                                  | `from`, `to` (ISO dates)                                     |
-| `GET /v1/data/activities`, `/{id}`                                                      | `from`, `to` (instants); heart rate samples only on `/{id}`  |
-| `GET /v1/data/heart-rate`                                                               | `from`, `to` required (instants, at most 7 days), `deviceId` |
-| `GET /v1/data/stress-burden`, `hr-zones`                                                | ISO date ranges                                              |
-| `GET /v1/data/log-entries`                                                              | `from`, `to`, `definition`, `include=definitions`            |
-| `GET /v1/data/body-state-events`, `vo2max-calibrations`, `instant-metrics`, `timezones` | instant ranges; `kind` on instant metrics                    |
-| `GET /v1/data/profile`, `preferences`                                                   | singletons (`data: null` without a profile)                  |
-| `GET /v1/data/records/{collection}`, `/{id}`                                            | raw, experimental; up to 8 `filter=key:op:value`             |
-| `GET /v1/data/changes`                                                                  | the change feed: `cursor`, `collections`, `include=records`  |
+| Endpoint                                                                                | Notes                                                               |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `GET /v1/data/collections`                                                              | collections with record counts                                      |
+| `GET /v1/data/daily-metrics`, `weekly-metrics`                                          | `from`, `to` (ISO dates, inclusive), `metric` (repeatable)          |
+| `GET /v1/data/sleep-sessions`, `/{id}`                                                  | `from`, `to` (ISO dates)                                            |
+| `GET /v1/data/activities`, `/{id}`                                                      | `from`, `to` (instants); heart rate samples only on `/{id}`         |
+| `GET /v1/data/heart-rate`                                                               | `from`, `to` required (instants, at most 7 days), `deviceId`        |
+| `GET /v1/data/stress-burden`, `hr-zones`                                                | ISO date ranges                                                     |
+| `GET /v1/data/log-entries`                                                              | `from`, `to`, `definition`, `include=definitions`                   |
+| `GET /v1/data/body-state-events`, `vo2max-calibrations`, `instant-metrics`, `timezones` | instant ranges; `kind` on instant metrics                           |
+| `GET /v1/data/assessments`, `assessment-metrics`                                        | `from`, `to` on `weekStartIsoDate` (ISO dates); `metric` on metrics |
+| `GET /v1/data/profile`, `preferences`                                                   | singletons (`data: null` without a profile)                         |
+| `GET /v1/data/records/{collection}`, `/{id}`                                            | raw, experimental; up to 8 `filter=key:op:value`                    |
+| `GET /v1/data/changes`                                                                  | the change feed: `cursor`, `collections`, `include=records`         |
 
 Instants are UTC milliseconds or ISO 8601 date-times with a zone, as `[from, to)`. Lists are
 newest first (`order=asc` reverses), `limit` 1 to 1000 (default 100), and continue with the opaque
@@ -86,6 +87,21 @@ newest first (`order=asc` reverses), `limit` 1 to 1000 (default 100), and contin
 `410 cursor_expired`: read again without a cursor.
 
 Errors are `{ code, message, details? }` with the HTTP status.
+
+`assessment-metrics` answers every metric row as stored. Snapshots and metrics sync as separate
+collections, so a recompute of a week can land its snapshot before its metrics. A metric row
+belongs to a snapshot only when both have the same `weekStartIsoDate` and the same
+`computedAtUtc`; leave out rows with a missing or different `computedAtUtc`
+(`metricBelongsToSnapshot` of `@zykeco/sync-protocol` applies the rule). The MCP read
+`listAssessments` nests only the rows that pass it, through the same helper. Its nested rows leave
+out `anchors` and `source` unless `includeReferences` is set, `metric` limits them to the given
+keys, and a page holds at most 52 weeks with the metrics nested (200 without).
+
+REST and MCP answer the payload as stored, on purpose: payloads are open, so a field a newer app
+adds reaches clients without a release. They only parse `anchors` to an object or null (the
+protocol's `parseAssessmentAnchors`) and present `calibrating` as a boolean. A client that wants
+every field narrowed to its documented type reads rows through `readAssessmentSnapshot` and
+`readAssessmentMetric`.
 
 ## Webhooks
 

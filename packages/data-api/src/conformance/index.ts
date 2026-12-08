@@ -475,6 +475,97 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
     );
 
     it(
+      'lists Assessment snapshots and metrics by week, with flags and anchors normalised',
+      withSession(async (s) => {
+        const week = (weekStartIsoDate: string, score: number | null, calibrating: unknown) =>
+          rec(weekStartIsoDate, {
+            weekStartIsoDate,
+            score,
+            band: score === null ? null : 'ahead',
+            trendState: null,
+            calibrating,
+            algoVersion: 1,
+          });
+        await s.h.push('assessment_snapshots', [
+          week('2026-11-23', 1.8, 1),
+          week('2026-11-30', 2.1, 0),
+          week('2026-12-07', null, false),
+        ]);
+        const anchors = { mLow: 5, zLow: 7, pLow: 8, pHigh: 9, zHigh: 10, mHigh: 11 };
+        const row = (metricKey: string, weekStartIsoDate: string, a: unknown, stamp?: number) =>
+          rec(`${metricKey}:${weekStartIsoDate}`, {
+            weekStartIsoDate,
+            metricKey,
+            ...(stamp === undefined ? {} : { computedAtUtc: stamp }),
+            domain: 'sleep',
+            ratingLong: 1.2,
+            anchors: a,
+          });
+        await s.h.push('assessment_metrics', [
+          row('sleep_duration', '2026-11-30', anchors, T0),
+          row('sleep_regularity', '2026-11-30', JSON.stringify(anchors), T0 - DAY),
+          row('sleep_duration', '2026-12-07', anchors),
+        ]);
+
+        const snapshots = await s.json('/v1/data/assessments');
+        assert.deepEqual(ids(snapshots), ['2026-12-07', '2026-11-30', '2026-11-23']);
+        const rows = snapshots.data as Record<string, unknown>[];
+        assert.equal(rows[0]!.score, null);
+        assert.equal(rows[1]!.calibrating, false);
+        assert.equal(rows[2]!.calibrating, true);
+        const ranged = await s.json('/v1/data/assessments?from=2026-11-30&to=2026-11-30');
+        assert.deepEqual(ids(ranged), ['2026-11-30']);
+
+        const metrics = await s.json('/v1/data/assessment-metrics?from=2026-11-30&to=2026-11-30');
+        assert.deepEqual(ids(metrics), [
+          'sleep_regularity:2026-11-30',
+          'sleep_duration:2026-11-30',
+        ]);
+        for (const m of metrics.data as Record<string, unknown>[]) {
+          assert.deepEqual(m.anchors, anchors);
+        }
+        // Raw rows: every computation as stored, its stamp passed through for
+        // the client to pair with a snapshot.
+        assert.deepEqual(
+          (metrics.data as Record<string, unknown>[]).map((m) => m.computedAtUtc),
+          [T0 - DAY, T0],
+        );
+        const one = await s.json('/v1/data/assessment-metrics?metric=sleep_duration&order=asc');
+        assert.deepEqual(ids(one), ['sleep_duration:2026-11-30', 'sleep_duration:2026-12-07']);
+      }),
+    );
+
+    it(
+      'answers Assessment anchors as an object or null, never as text, a scalar or an array',
+      withSession(async (s) => {
+        const weekStartIsoDate = '2026-12-07';
+        const anchors = { mLow: 5, zLow: 7, pLow: 8, extra: 'kept' };
+        const cases: [metricKey: string, anchors: unknown, expected: unknown][] = [
+          ['object', anchors, anchors],
+          ['text', JSON.stringify(anchors), anchors],
+          ['malformed', '{"mLow": 5,', null],
+          ['scalar_text', '42', null],
+          ['array_text', '[1,2]', null],
+          ['number', 42, null],
+          ['array', [1, 2], null],
+        ];
+        await s.h.push(
+          'assessment_metrics',
+          cases.map(([metricKey, a]) =>
+            rec(`${metricKey}:${weekStartIsoDate}`, { weekStartIsoDate, metricKey, anchors: a }),
+          ),
+        );
+        const body = await s.json('/v1/data/assessment-metrics');
+        const byKey = new Map(
+          (body.data as Record<string, unknown>[]).map((m) => [m.metricKey, m.anchors]),
+        );
+        for (const [metricKey, , expected] of cases) {
+          assert.deepEqual(byKey.get(metricKey), expected, metricKey);
+        }
+      }),
+    );
+
+    it(
       'answers profile, preferences and collection counts',
       withSession(async (s) => {
         assert.equal((await s.json('/v1/data/profile')).data, null);
@@ -504,7 +595,7 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
           count: number;
           path: string;
         }[];
-        assert.equal(collections.length, 14);
+        assert.equal(collections.length, 16);
         assert.deepEqual(
           collections.find((c) => c.name === 'daily_metrics'),
           {

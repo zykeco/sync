@@ -1,5 +1,13 @@
 import { Type, type TSchema } from '@sinclair/typebox';
-import { COLLECTIONS, RECORD_ID_MAX_LENGTH } from '@zykeco/sync-protocol';
+import {
+  ASSESSMENT_BANDS,
+  ASSESSMENT_DIRECTIONS,
+  ASSESSMENT_DOMAINS,
+  ASSESSMENT_TRENDS,
+  COLLECTIONS,
+  joinOr,
+  RECORD_ID_MAX_LENGTH,
+} from '@zykeco/sync-protocol';
 
 import { API_ERROR_CODES } from '../errors.js';
 import { METRIC_VALUE_TYPES } from '../read/metric-types.js';
@@ -299,6 +307,85 @@ export const Vo2maxCalibration = Open(
     note: Opt(Type.String()),
   },
   'A VO₂max calibration',
+);
+
+const Num = Opt(Type.Number());
+const Str = Opt(Type.String());
+
+/** "`a`, `b` or `c`": a vocabulary from `@zykeco/sync-protocol`, so the docs never drift from it. */
+function oneOf(values: readonly string[]): string {
+  return joinOr(values.map((v) => `\`${v}\``));
+}
+
+export const AssessmentSnapshot = Open(
+  {
+    ...Envelope,
+    weekStartIsoDate: IsoDate,
+    computedAtUtc: Opt(
+      Type.Number({
+        description:
+          'When the app computed this snapshot (UTC ms); the metric rows of the same computation carry the same value',
+      }),
+    ),
+    algoVersion: Opt(Type.Union([Type.String(), Type.Number()])),
+    referenceVersion: Opt(Type.Union([Type.String(), Type.Number()])),
+    daysOfData: Num,
+    longWindowDays: Num,
+    ageYears: Num,
+    sex: Str,
+    score: Opt(
+      Type.Number({
+        description:
+          '-5.0 to +5.0, unrounded: 0 meets the reference for age and sex, positive is rated more favourably than the reference, negative less favourably',
+      }),
+    ),
+    scoreShort: Opt(Type.Number({ description: 'The same score over the last 28 days' })),
+    scorePrev: Opt(Type.Number({ description: 'The same score over the weeks before them' })),
+    band: Opt(
+      Type.String({
+        description: oneOf(ASSESSMENT_BANDS),
+      }),
+    ),
+    trendState: Opt(Type.String({ description: oneOf(ASSESSMENT_TRENDS) })),
+    calibrating: Opt(Type.Boolean({ description: 'True while the score is provisional' })),
+    bodyTier: Num,
+  },
+  'One weekly Assessment snapshot (one row per Monday)',
+);
+
+const AssessmentAnchors = Open(
+  { mLow: Num, zLow: Num, pLow: Num, pHigh: Num, zHigh: Num, mHigh: Num },
+  'The raw values at -5 (`mLow`), 0 (`zLow`) and +5 (`pLow`); a `band` metric also has the high side',
+);
+
+export const AssessmentMetric = Open(
+  {
+    ...Envelope,
+    weekStartIsoDate: IsoDate,
+    metricKey: Type.String(),
+    computedAtUtc: Opt(
+      Type.Number({
+        description:
+          'The `computedAtUtc` of the snapshot this row was computed with (UTC ms). Snapshots and metrics sync separately, so a row belongs to a snapshot of the same week only when the two values are equal; a missing or different value is another computation of that week',
+      }),
+    ),
+    domain: Opt(Type.String({ description: oneOf(ASSESSMENT_DOMAINS) })),
+    direction: Opt(Type.String({ description: oneOf(ASSESSMENT_DIRECTIONS) })),
+    rawLong: Num,
+    rawShort: Num,
+    rawPrev: Num,
+    ratingLong: Num,
+    ratingShort: Num,
+    ratingPrev: Num,
+    coverageLong: Num,
+    coverageShort: Num,
+    method: Str,
+    confidence: Num,
+    weight: Num,
+    anchors: Opt(AssessmentAnchors),
+    source: Str,
+  },
+  'One metric of one weekly Assessment',
 );
 
 export const InstantMetric = Open(
