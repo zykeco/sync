@@ -162,7 +162,9 @@ describe('metric keys and value types', () => {
   it('infer value types from overrides and suffixes', () => {
     assert.equal(inferValueType('vo2_max'), 'ml/kg/min');
     assert.equal(inferValueType('sleep_optimum_s'), 'seconds');
+    // Old-app and new-app rows share one stored scale, so both spellings read the same.
     assert.equal(inferValueType('load_score'), 'score');
+    assert.equal(inferValueType('body_load_score'), 'score');
     assert.equal(inferValueType('constructor'), 'unknown');
   });
 });

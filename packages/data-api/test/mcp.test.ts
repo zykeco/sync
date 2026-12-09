@@ -429,7 +429,7 @@ describe('createMcpReader', () => {
     assert.equal(view.preferences.units.measurement, 'imperial');
     assert.deepEqual(view.preferences.pinnedMetrics, ['rhr']);
     assert.equal('rawUnits' in view.preferences, false);
-    assert.match(view.instructions, /never the 0-100 value/);
+    assert.match(view.instructions, /never the numeric value/);
   });
 
   /** The computation stamp of a week: Monday 03:00 UTC. */

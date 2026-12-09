@@ -232,7 +232,7 @@ describe('hidden Ready Score', () => {
         [1, 2],
       );
       assert.equal(result.structuredContent.userPreferences.scoreDisplayMode, 'numbers');
-      assert.match(result.content[1].text, /may be given as their 0-100 value/);
+      assert.match(result.content[1].text, /divide it by 10 and give one decimal/);
       assert.equal(spy.loads, 0);
     });
   });
@@ -258,7 +258,7 @@ describe('get_user_preferences', () => {
     assert.deepEqual(structuredContent.preferences.pinnedMetrics, ['rhr']);
     // The raw `'default'` choice is device-local and deliberately not surfaced.
     assert.equal(structuredContent.preferences.rawUnits, undefined);
-    assert.match(structuredContent.instructions, /never the 0-100 value/);
+    assert.match(structuredContent.instructions, /never the numeric value/);
   });
 
   it('reports synced=false and empty guidance for a legacy profile', async () => {

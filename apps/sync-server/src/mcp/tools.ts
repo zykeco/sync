@@ -6,7 +6,7 @@ import {
   MCP_ASSESSMENT_MAX_LIMIT_WITH_METRICS,
   type McpFilter,
 } from '@zykeco/data-api';
-import { RECORD_ID_MAX_LENGTH, RecordId } from '@zykeco/sync-protocol';
+import { RECORD_ID_MAX_LENGTH, RecordId, SCORE_SCALE_NOTE } from '@zykeco/sync-protocol';
 
 import { COLLECTIONS } from '../collections.js';
 import type { Db } from '../db/client.js';
@@ -110,8 +110,7 @@ export function buildTools(db: Db): ToolDefinition[] {
 
     {
       name: 'list_daily_metrics',
-      description:
-        'List daily metrics with a `valueType` annotation inferred from the metric key (e.g. sleep_optimum_s → seconds).',
+      description: `List daily metrics with a \`valueType\` annotation inferred from the metric key (e.g. sleep_optimum_s → seconds). ${SCORE_SCALE_NOTE}`,
       inputSchema: Type.Object(
         {
           isoDateFrom: Type.Optional(IsoDate),
@@ -195,8 +194,7 @@ export function buildTools(db: Db): ToolDefinition[] {
 
     {
       name: 'list_sleep_sessions',
-      description:
-        'List sleep sessions with timezone-aware timestamps (sleepOnsetTz, wakeTimeTz, cycle startTz/endTz) and human-readable durations (wasoR, restorativeSleepR, sleepDeficitR as hh:mm:ss).',
+      description: `List sleep sessions with timezone-aware timestamps (sleepOnsetTz, wakeTimeTz, cycle startTz/endTz) and human-readable durations (wasoR, restorativeSleepR, sleepDeficitR as hh:mm:ss). ${SCORE_SCALE_NOTE}`,
       inputSchema: Type.Object(
         {
           isoDateFrom: Type.Optional(IsoDate),
@@ -226,8 +224,7 @@ export function buildTools(db: Db): ToolDefinition[] {
 
     {
       name: 'list_activities',
-      description:
-        'List activities (summary only — heart-rate samples are omitted; use get_activity for those). Ordered by start time descending.',
+      description: `List activities (summary only — heart-rate samples are omitted; use get_activity for those). Ordered by start time descending. ${SCORE_SCALE_NOTE}`,
       inputSchema: Type.Object(
         {
           startedFromUtcMs: Type.Optional(UnixMs),
@@ -298,8 +295,7 @@ export function buildTools(db: Db): ToolDefinition[] {
 
     {
       name: 'get_activity',
-      description:
-        'Return a single activity by id (an integer or a string id, as listed), including its heart-rate samples (the `attachment`).',
+      description: `Return a single activity by id (an integer or a string id, as listed), including its heart-rate samples (the \`attachment\`). ${SCORE_SCALE_NOTE}`,
       inputSchema: Type.Object({ id: RecordId }, { additionalProperties: false }),
       handler: (args: { id: RecordId }) => reader.getActivity(args),
     },
