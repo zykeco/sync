@@ -232,7 +232,7 @@ describe('hidden Ready Score', () => {
         [1, 2],
       );
       assert.equal(result.structuredContent.userPreferences.scoreDisplayMode, 'numbers');
-      assert.match(result.content[1].text, /divide by 10 and give one decimal/);
+      assert.match(result.content[1].text, /divide it by 10 and give one decimal/);
       assert.equal(spy.loads, 0);
     });
   });

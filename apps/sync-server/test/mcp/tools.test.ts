@@ -50,7 +50,6 @@ describe('MCP tools on the data-api read layer', () => {
     const byName = new Map(buildTools(db).map((t) => [t.name, t.description]));
     for (const name of [
       'list_daily_metrics',
-      'list_weekly_metrics',
       'list_sleep_sessions',
       'list_activities',
       'get_activity',

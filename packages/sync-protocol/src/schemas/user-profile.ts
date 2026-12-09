@@ -328,11 +328,11 @@ const BAND_WORDS =
 /**
  * How a stored score maps to what the app shows. The servers hold Ready, Sleep and Load, and the Load parts,
  * at ten times the app's 0.0 to 10.0 value: the old app's scale, which the new app's mirror keeps by
- * multiplying on upload. Old-app and new-app rows share it. The guidance and the score-carrying tool
+ * multiplying on upload (only its `SCORE10_METRICS` and the score fields of sleep sessions and activities). Old-app and new-app rows share it. The guidance and the score-carrying tool
  * descriptions of both MCP servers repeat this note, so a client without synced preferences reads it too.
  */
 export const SCORE_SCALE_NOTE =
-  'Ready, Sleep and Load scores and the Load parts (`load_*` metrics, `sleepScore`, `loadScore`, `cardioLoad`, `movementLoad`) are stored at ten times the value the app shows: divide by 10 and give one decimal (71 → 7.1, 74.6 → 7.5). Never quote the stored number or call a score out of 100.';
+  'Ready, Sleep and Load scores are stored at ten times the value the app shows. That holds only for the daily metrics `ready_score`, `sleep_score`, `load_score`, `load_target`, `load_cardio`, `load_movement` and `load_from_activities` (also under their legacy `body_load_*` spelling, and their `_7d`, `_30d` and `_90d` baselines) and for the fields `sleepScore`, `loadScore`, `cardioLoad` and `movementLoad`; every other value, other `load_*` metrics included, is as stored. When one of these is given as a number, divide it by 10 and give one decimal (71 → 7.1, 74.6 → 7.5): never quote the stored number or call a score out of 100.';
 
 const SCORE_GUIDANCE: Record<ScoreDisplayMode, string> = {
   numbers: `Composite scores (Ready, Sleep, Load) may be given as numbers. ${SCORE_SCALE_NOTE}`,

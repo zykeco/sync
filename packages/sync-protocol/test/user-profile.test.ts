@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 
 import {
   EMPTY_USER_PREFERENCES,
+  SCORE_SCALE_NOTE,
   hasUserPreferences,
   hidesReadyScore,
   readUserPreferences,
@@ -198,14 +199,36 @@ describe('renderPreferenceInstructions', () => {
     assert.doesNotMatch(text, /metres|miles/);
     assert.doesNotMatch(text, /clock/);
     assert.doesNotMatch(text, /Weeks start/);
-    assert.match(text, /divide by 10 and give one decimal/);
+    assert.match(text, /divide it by 10 and give one decimal/);
+  });
+
+  it('names exactly the stored-at-ten-times scores, and only for numbers', () => {
+    for (const key of [
+      'ready_score',
+      'sleep_score',
+      'load_score',
+      'load_target',
+      'load_cardio',
+      'load_movement',
+      'load_from_activities',
+      'sleepScore',
+      'loadScore',
+      'cardioLoad',
+      'movementLoad',
+    ]) {
+      assert.ok(SCORE_SCALE_NOTE.includes(`\`${key}\``), key);
+    }
+    // Other Load metrics (a count, a ratio, a status) pass through the mirror unscaled.
+    assert.doesNotMatch(SCORE_SCALE_NOTE, /load_activity_count|load_ratio|load_status/);
+    assert.match(SCORE_SCALE_NOTE, /other `load_\*` metrics included, is as stored/);
+    assert.match(SCORE_SCALE_NOTE, /When one of these is given as a number/);
   });
 
   it('distinguishes the three score modes', () => {
     const render = (mode: string) =>
       renderPreferenceInstructions(readUserPreferences({ scoreDisplayMode: mode }));
 
-    assert.match(render('numbers'), /divide by 10 and give one decimal/);
+    assert.match(render('numbers'), /divide it by 10 and give one decimal/);
 
     // `wording` suppresses numbers for all three scores but hides nothing.
     const wording = render('wording');

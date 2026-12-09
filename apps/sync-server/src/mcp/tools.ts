@@ -130,7 +130,7 @@ export function buildTools(db: Db): ToolDefinition[] {
 
     {
       name: 'list_weekly_metrics',
-      description: `List weekly metrics with \`valueType\` annotations. ${SCORE_SCALE_NOTE}`,
+      description: 'List weekly metrics with `valueType` annotations.',
       inputSchema: Type.Object(
         {
           weekStartFrom: Type.Optional(IsoDate),
