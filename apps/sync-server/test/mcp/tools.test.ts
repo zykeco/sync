@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
-import { SCORE_SCALE_NOTE } from '@zykeco/sync-protocol';
+import { SCORE_SCALE_NOTE, STORED_SCORE_NOTE } from '@zykeco/sync-protocol';
 
 import type { Db } from '../../src/db/client.js';
 import { createDb } from '../../src/db/client.js';
@@ -45,7 +45,15 @@ async function rows(db: Db, name: string, args = {}): Promise<Record<string, any
 }
 
 describe('MCP tools on the data-api read layer', () => {
-  it('states the stored score scale on every tool that returns scores', async () => {
+  it('never asks a client to divide, and says query_collection is unconverted', async () => {
+    const db = await fixture();
+    const tools = buildTools(db);
+    for (const t of tools) assert.doesNotMatch(t.description, /divide/i, t.name);
+    const query = tools.find((t) => t.name === 'query_collection');
+    assert.ok(query?.description.includes(STORED_SCORE_NOTE));
+  });
+
+  it('states the app scale on every typed tool that returns scores', async () => {
     const db = await fixture();
     const byName = new Map(buildTools(db).map((t) => [t.name, t.description]));
     for (const name of [
@@ -58,7 +66,7 @@ describe('MCP tools on the data-api read layer', () => {
     }
   });
 
-  it('serves old-app and new-app scores on the one stored scale, untouched', async () => {
+  it('gives old-app and new-app scores on the app scale', async () => {
     const db = await fixture();
     // An old-app row (integer id, legacy key) and a new-app mirror row (string id) side by side.
     await put(db, 'daily_metrics', 7, {
@@ -71,13 +79,13 @@ describe('MCP tools on the data-api read layer', () => {
       metricKey: 'load_score',
       value: 61,
     });
-    // This server keeps stored key spellings (no Load rename), so both rows come back as written.
+    // This server keeps stored key spellings (no Load rename); both values come divided by 10.
     const got = await rows(db, 'list_daily_metrics');
     assert.deepEqual(
       got.map((r) => [r.metricKey, r.value, r.valueType]),
       [
-        ['load_score', 61, 'score'],
-        ['body_load_score', 54, 'score'],
+        ['load_score', 6.1, 'score'],
+        ['body_load_score', 5.4, 'score'],
       ],
     );
   });

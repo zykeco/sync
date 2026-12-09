@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import {
   EMPTY_USER_PREFERENCES,
   SCORE_SCALE_NOTE,
+  STORED_SCORE_NOTE,
   hasUserPreferences,
   hidesReadyScore,
   readUserPreferences,
@@ -199,45 +200,30 @@ describe('renderPreferenceInstructions', () => {
     assert.doesNotMatch(text, /metres|miles/);
     assert.doesNotMatch(text, /clock/);
     assert.doesNotMatch(text, /Weeks start/);
-    assert.match(text, /divide it by 10 and give one decimal/);
+    assert.match(text, /come on the scale the app shows/);
   });
 
-  it('names exactly the stored-at-ten-times scores, and only for numbers', () => {
-    for (const key of [
-      'ready_score',
-      'load_score',
-      'load_target',
-      'load_cardio',
-      'load_movement',
-      'load_from_activities',
-      'sleepScore',
-      'loadScore',
-      'cardioLoad',
-      'movementLoad',
+  it("gives the typed tools' scores on the app scale and query_collection's as stored", () => {
+    // The MCP read layer already divides by 10: a note that asked clients to divide again would show 7.1
+    // as 0.71.
+    for (const text of [
+      SCORE_SCALE_NOTE,
+      STORED_SCORE_NOTE,
+      renderPreferenceInstructions(readUserPreferences({ scoreDisplayMode: 'numbers' })),
     ]) {
-      assert.ok(SCORE_SCALE_NOTE.includes(`\`${key}\``), key);
+      assert.doesNotMatch(text, /divide/i);
     }
-    // Other Load metrics (a count, a ratio, a status) pass through the mirror unscaled.
-    assert.doesNotMatch(SCORE_SCALE_NOTE, /load_activity_count|load_ratio|load_status/);
-    assert.match(
-      SCORE_SCALE_NOTE,
-      /every other value is as stored, other `load_\*` metrics included/,
-    );
-    // Daily Sleep is uploaded on the app scale; only the sleep session's `sleepScore` is stored at ten times.
-    assert.match(
-      SCORE_SCALE_NOTE,
-      /the daily metric `sleep_score`, which is already on the app scale/,
-    );
-    const scaledList = SCORE_SCALE_NOTE.slice(0, SCORE_SCALE_NOTE.indexOf('every other value'));
-    assert.doesNotMatch(scaledList, /`sleep_score`/);
-    assert.match(SCORE_SCALE_NOTE, /When one of these is given as a number/);
+    assert.match(SCORE_SCALE_NOTE, /come on the scale the app shows/);
+    assert.match(SCORE_SCALE_NOTE, /never multiply it by 10 or call a score out of 100/);
+    assert.match(SCORE_SCALE_NOTE, /When one is given as a number/);
+    assert.match(STORED_SCORE_NOTE, /returned as stored and not converted/);
   });
 
   it('distinguishes the three score modes', () => {
     const render = (mode: string) =>
       renderPreferenceInstructions(readUserPreferences({ scoreDisplayMode: mode }));
 
-    assert.match(render('numbers'), /divide it by 10 and give one decimal/);
+    assert.match(render('numbers'), /come on the scale the app shows/);
 
     // `wording` suppresses numbers for all three scores but hides nothing.
     const wording = render('wording');
