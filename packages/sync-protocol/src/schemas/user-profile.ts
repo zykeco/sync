@@ -326,18 +326,31 @@ const BAND_WORDS =
   'band words — poor, fair, good or excellent, and for Load under, optimal or over';
 
 /**
- * How a stored score maps to what the app shows. The servers hold Ready, Sleep and Load, and the Load parts,
- * at ten times the app's 0.0 to 10.0 value: the old app's scale, which the new app's mirror keeps by
- * multiplying on upload (only its `SCORE10_METRICS` and the score fields of sleep sessions and activities).
- * The new app uploads the daily `sleep_score` on its own 0.0 to 10.0 scale, so the note leaves it out. The
- * guidance and the score-carrying tool descriptions of both MCP servers repeat this note, so a client without
- * synced preferences reads it too.
+ * How the MCP tools give scores. The servers store Ready, Load and the Load parts, the sleep-session
+ * `sleepScore` and the activity Load fields at ten times the app's value (the old app's 0 to 100 scale, kept by
+ * the new app's mirror). The MCP read layer (`@zykeco/data-api`, `app-scale.ts`) divides them before
+ * answering, so the typed tools hand out the numbers the app shows, and this note says so. Both MCP servers
+ * repeat it in their score-carrying tool descriptions, so a client without synced preferences reads it too.
  */
 export const SCORE_SCALE_NOTE =
-  'Ready, Sleep and Load scores are stored at ten times the value the app shows. That holds only for the daily metrics `ready_score`, `load_score`, `load_target`, `load_cardio`, `load_movement` and `load_from_activities` (also under their legacy `body_load_*` spelling, and their `_7d`, `_30d` and `_90d` baselines) and for the fields `sleepScore` (of a sleep session), `loadScore`, `cardioLoad` and `movementLoad`; every other value is as stored, other `load_*` metrics included, and so is the daily metric `sleep_score`, which is already on the app scale (7.4 is shown as 7.4). When one of these is given as a number, divide it by 10 and give one decimal (71 → 7.1, 74.6 → 7.5): never quote the stored number or call a score out of 100.';
+  'The typed tools (list_daily_metrics, list_sleep_sessions, list_activities, get_activity) give Ready, Sleep and Load scores, the Load parts and the score fields of sleep sessions and activities on the scale the app shows (e.g. 7.1). When one is given as a number, give it as it is, rounded to one decimal: never multiply it by 10 or call a score out of 100.';
+
+/**
+ * `query_collection` returns stored records unconverted: its filters compare stored values in SQL, so its
+ * answers must use the same numbers. Its description carries this note instead of {@link SCORE_SCALE_NOTE}.
+ */
+export const STORED_SCORE_NOTE =
+  'Values are returned as stored and not converted: scores here are not on the scale the app shows. For Ready, Sleep and Load scores, use the specialized list_* and get_activity tools, which give them as the app shows them.';
+
+/**
+ * The guidance is attached to every tool result, `query_collection`'s included, whose scores are stored values.
+ * So the numbers line says where the app-scale rule stops, and sends the client to a typed tool for a score.
+ */
+const RAW_QUERY_SCORE_RULE =
+  'query_collection returns stored values, not on that scale: never quote a score from its results; read the score with a typed tool instead.';
 
 const SCORE_GUIDANCE: Record<ScoreDisplayMode, string> = {
-  numbers: `Composite scores (Ready, Sleep, Load) may be given as numbers. ${SCORE_SCALE_NOTE}`,
+  numbers: `Composite scores (Ready, Sleep, Load) may be given as numbers. ${SCORE_SCALE_NOTE} ${RAW_QUERY_SCORE_RULE}`,
   wording: `The user asked not to see score numbers. Describe the composite scores (Ready, Sleep, Load) with ${BAND_WORDS} — never the numeric value, and never a numeric target range.`,
   hide: `The user has hidden the Ready Score. Never state, imply or refer to a Ready Score value, band or trend, and do not offer to look it up; its rows are already withheld from tool results. Sleep and Load remain available but must be described with ${BAND_WORDS} — never as numbers, and never with a numeric target range.`,
 };

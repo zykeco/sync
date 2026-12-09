@@ -21,6 +21,12 @@ import {
 } from '../sql.js';
 import { readInContext, type ReadContext } from './context.js';
 import { METRIC_KEY_COLLECTIONS, metricKeyAliases, withCanonicalMetricKey } from './metric-keys.js';
+import {
+  ACTIVITY_TEN_TIMES_FIELDS,
+  SLEEP_SESSION_TEN_TIMES_FIELDS,
+  fieldsOnAppScale,
+  metricOnAppScale,
+} from './app-scale.js';
 import { inferValueType } from './metric-types.js';
 import { assessmentAnchors, finiteOrNull, flag } from './normalize.js';
 
@@ -232,6 +238,11 @@ function lift(r: RecordRow): McpRow {
   return { id: r.id, ...r.payload };
 }
 
+/** An activity with its Load fields on the app scale (see `app-scale.ts`). */
+function activityRow(r: RecordRow): McpRow {
+  return fieldsOnAppScale(lift(r), ACTIVITY_TEN_TIMES_FIELDS);
+}
+
 /** The two fields the protocol's pairing rule reads, from a lifted row (stored values, so narrowed here). */
 function pairing(row: McpRow): { weekStartIsoDate: string; computedAtUtc: number | null } {
   return {
@@ -292,8 +303,14 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
     return canonical ? withCanonicalMetricKey(row) : row;
   }
 
-  function metricRow(r: RecordRow): McpRow {
-    const row = metricKeyed(lift(r));
+  /**
+   * A metric row; a daily one on the app scale (see `app-scale.ts`). Only the daily metrics are stored at ten
+   * times: weekly metrics carry no such contract (the app writes them as computed), and `query_collection`
+   * keeps stored values.
+   */
+  function metricRow(r: RecordRow, collection: 'daily_metrics' | 'weekly_metrics'): McpRow {
+    const lifted = metricKeyed(lift(r));
+    const row = collection === 'daily_metrics' ? metricOnAppScale(lifted) : lifted;
     return { ...row, valueType: valueType(String(row.metricKey ?? '')) };
   }
 
@@ -324,7 +341,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
       orderBy: [`${date} DESC`, `${jx('metricKey')} ASC`],
       limit: limitOf(limit),
     });
-    return mcpRead({ rows: rows.map(metricRow) }, ctx);
+    return mcpRead({ rows: rows.map((r) => metricRow(r, collection)) }, ctx);
   }
 
   /**
@@ -334,7 +351,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
    */
   function sleepSession(r: RecordRow, ctx: ReadContext): McpRow {
     const payload = r.payload;
-    const decorated: McpRow = { ...payload };
+    const decorated: McpRow = fieldsOnAppScale({ ...payload }, SLEEP_SESSION_TEN_TIMES_FIELDS);
     const sleepOnsetS = finiteOrNull(payload.sleepOnsetS);
     const wakeTimeS = finiteOrNull(payload.wakeTimeS);
     const wasoS = finiteOrNull(payload.wasoS);
@@ -534,7 +551,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
         orderBy: [`${started} DESC`],
         limit: limitOf(args.limit),
       });
-      return mcpRead({ rows: rows.map(lift) }, ctx);
+      return mcpRead({ rows: rows.map((r) => activityRow(r)) }, ctx);
     },
 
     async listLogEntries(args) {
@@ -599,7 +616,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
       });
       const row = rows[0];
       return mcpRead(
-        { activity: row ? { ...lift(row), attachment: row.attachment ?? null } : null },
+        { activity: row ? { ...activityRow(row), attachment: row.attachment ?? null } : null },
         ctx,
       );
     },

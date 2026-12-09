@@ -109,6 +109,104 @@ describe('createMcpReader', () => {
     }
   });
 
+  it('gives the scores stored at ten times on the app scale, and nothing else', async () => {
+    const s = await createTestStore();
+    try {
+      await put(s, 'daily_metrics', [
+        metric('ready_score:2026-12-01', DAY, 'ready_score', 71),
+        metric('ready_score_7d:2026-12-01', DAY, 'ready_score_7d', 72.35),
+        metric(7, DAY, 'body_load_score', 54),
+        metric('load_from_activities:2026-12-01', DAY, 'load_from_activities', 123.4),
+        metric('load_target_30d:2026-12-01', DAY, 'load_target_30d', 48),
+        // Not stored at ten times: the new app's daily Sleep, the other Load metrics, the markers.
+        metric('sleep_score:2026-12-01', DAY, 'sleep_score', 8.3),
+        metric('sleep_score_7d:2026-12-01', DAY, 'sleep_score_7d', 8.1),
+        metric('load_activity_count:2026-12-01', DAY, 'load_activity_count', 3),
+        metric('load_ratio:2026-12-01', DAY, 'load_ratio', 1.2),
+        metric('ready_score_calc_version:2026-12-01', DAY, 'ready_score_calc_version', 4),
+        rec('load_cardio:2026-12-01', { isoDate: DAY, metricKey: 'load_cardio', value: null }),
+      ]);
+      const reader = createMcpReader(s.client);
+      const daily = new Map(
+        (await reader.listDailyMetrics({})).result.rows.map((r) => [r.id, r.value]),
+      );
+      assert.deepEqual(Object.fromEntries(daily), {
+        'ready_score:2026-12-01': 7.1,
+        'ready_score_7d:2026-12-01': 7.235,
+        '7': 5.4,
+        'load_from_activities:2026-12-01': 12.34,
+        'load_target_30d:2026-12-01': 4.8,
+        'sleep_score:2026-12-01': 8.3,
+        'sleep_score_7d:2026-12-01': 8.1,
+        'load_activity_count:2026-12-01': 3,
+        'load_ratio:2026-12-01': 1.2,
+        'ready_score_calc_version:2026-12-01': 4,
+        'load_cardio:2026-12-01': null,
+      });
+      // The stored spelling converts too when a server keeps it.
+      const raw = createMcpReader(s.client, { canonicalLoadKeys: false });
+      const legacy = (await raw.listDailyMetrics({ metricKey: 'body_load_score' })).result.rows;
+      assert.deepEqual(
+        legacy.map((r) => [r.metricKey, r.value]),
+        [['body_load_score', 5.4]],
+      );
+
+      await put(s, 'sleep_sessions', [
+        rec('night', { isoDate: DAY, sleepScore: 74, sleepScoreValidNights: 12 }),
+      ]);
+      const night = (await reader.listSleepSessions({})).result.rows[0]!;
+      const payload = night.payload as Record<string, unknown>;
+      assert.equal(payload.sleepScore, 7.4);
+      assert.equal(payload.sleepScoreValidNights, 12);
+
+      await put(s, 'activities', [
+        rec('run', {
+          startedAtUtc: 1,
+          loadScore: 61,
+          cardioLoad: 42.5,
+          movementLoad: 18,
+          trimp: 80,
+        }),
+      ]);
+      const listed = (await reader.listActivities({})).result.rows[0]!;
+      const got = (await reader.getActivity({ id: 'run' })).result.activity!;
+      for (const row of [listed, got]) {
+        assert.deepEqual(
+          [row.loadScore, row.cardioLoad, row.movementLoad, row.trimp],
+          [6.1, 4.25, 1.8, 80],
+        );
+      }
+
+      // Weekly metrics have no ten-times contract: a matching key passes through as stored.
+      await put(s, 'weekly_metrics', [
+        rec('ready_score:2026-11-30', {
+          weekStartIsoDate: '2026-11-30',
+          metricKey: 'ready_score',
+          value: 7.2,
+        }),
+      ]);
+      const weekly = (await reader.listWeeklyMetrics({})).result.rows;
+      assert.deepEqual(
+        weekly.map((r) => [r.metricKey, r.value]),
+        [['ready_score', 7.2]],
+      );
+
+      // query_collection keeps the stored values: its filters compare them in SQL.
+      const queried = (
+        await reader.queryCollection({
+          collection: 'daily_metrics',
+          filters: [{ key: 'metricKey', op: 'eq', value: 'ready_score' }],
+        })
+      ).result.rows;
+      assert.deepEqual(
+        queried.map((r) => r.value),
+        [71],
+      );
+    } finally {
+      s.close();
+    }
+  });
+
   it('takes the valueType rule a server passes', async () => {
     const s = await createTestStore();
     try {

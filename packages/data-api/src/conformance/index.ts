@@ -293,6 +293,8 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
           rows.find((r) => r.id === 'body_load_score:2026-12-02')?.metricKey,
           'load_score',
         );
+        // REST serves the stored value: only the MCP tools put scores on the app scale.
+        assert.equal(rows.find((r) => r.id === 'body_load_score:2026-12-02')?.value, 40);
         const load = await s.json('/v1/data/daily-metrics?metric=load_score&order=asc');
         assert.deepEqual(ids(load), ['body_load_score:2026-12-02', 'load_score:2026-12-03']);
         const range = await s.json(

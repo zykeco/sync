@@ -232,9 +232,32 @@ describe('hidden Ready Score', () => {
         [1, 2],
       );
       assert.equal(result.structuredContent.userPreferences.scoreDisplayMode, 'numbers');
-      assert.match(result.content[1].text, /divide it by 10 and give one decimal/);
+      assert.match(result.content[1].text, /on the scale the app shows \(e\.g\. 7\.1\)/);
       assert.equal(spy.loads, 0);
     });
+  });
+
+  it('returns raw scores from query_collection with guidance that says not to quote them', async () => {
+    const db = await fixture();
+    await putProfile(db, { scoreDisplayMode: 'numbers', language: 'en' });
+    await putDailyMetric(db, 1, 'ready_score', 71);
+    const server = serverFor(db);
+
+    const raw = await call(server, 'query_collection', { collection: 'daily_metrics' });
+    assert.deepEqual(
+      raw.structuredContent.rows.map((r: { value: number }) => r.value),
+      [71],
+    );
+    assert.match(
+      raw.content[1].text,
+      /query_collection returns stored values, not on that scale: never quote a score from its results/,
+    );
+
+    const typed = await call(server, 'list_daily_metrics');
+    assert.deepEqual(
+      typed.structuredContent.rows.map((r: { value: number }) => r.value),
+      [7.1],
+    );
   });
 
   it('withholds them from the generic query_collection too', async () => {

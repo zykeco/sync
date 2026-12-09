@@ -6,7 +6,12 @@ import {
   MCP_ASSESSMENT_MAX_LIMIT_WITH_METRICS,
   type McpFilter,
 } from '@zykeco/data-api';
-import { RECORD_ID_MAX_LENGTH, RecordId, SCORE_SCALE_NOTE } from '@zykeco/sync-protocol';
+import {
+  RECORD_ID_MAX_LENGTH,
+  RecordId,
+  SCORE_SCALE_NOTE,
+  STORED_SCORE_NOTE,
+} from '@zykeco/sync-protocol';
 
 import { COLLECTIONS } from '../collections.js';
 import type { Db } from '../db/client.js';
@@ -38,8 +43,7 @@ export function buildTools(db: Db): ToolDefinition[] {
   return [
     {
       name: 'query_collection',
-      description:
-        'Generic schemaless query over any synced collection. Filters compare JSON payload keys; returns the matching records (payload fields lifted to the top level). Use the specialized list_* tools when you want timezone/duration decoration.',
+      description: `Generic schemaless query over any synced collection. Filters compare JSON payload keys; returns the matching records (payload fields lifted to the top level). Use the specialized list_* tools when you want timezone/duration decoration. ${STORED_SCORE_NOTE}`,
       inputSchema: Type.Object(
         {
           collection: Type.Union(COLLECTIONS.map((c) => Type.Literal(c))),
