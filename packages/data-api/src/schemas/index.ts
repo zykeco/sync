@@ -80,7 +80,7 @@ export const DailyMetric = Open(
     isoDate: IsoDate,
     metricKey: Type.String({
       description:
-        'The metric. The composite scores are `ready_score`, `sleep_score` and `load_score`; the Load parts use `load_*` keys (stored `body_load_*` keys are renamed). Baselines are `<metric>_7d`, `_30d`, `_90d`.',
+        'The metric. The composite scores are `ready_score`, `sleep_score` and `load_score`, decimals from 0.0 to 10.0 (e.g. 7.4, never out of 100); the Load parts use `load_*` keys (stored `body_load_*` keys are renamed). Baselines are `<metric>_7d`, `_30d`, `_90d`.',
     }),
     value: Type.Number(),
     valueType: Type.Union(

@@ -198,18 +198,18 @@ describe('renderPreferenceInstructions', () => {
     assert.doesNotMatch(text, /metres|miles/);
     assert.doesNotMatch(text, /clock/);
     assert.doesNotMatch(text, /Weeks start/);
-    assert.match(text, /may be given as their 0-100 value/);
+    assert.match(text, /decimals from 0\.0 to 10\.0/);
   });
 
   it('distinguishes the three score modes', () => {
     const render = (mode: string) =>
       renderPreferenceInstructions(readUserPreferences({ scoreDisplayMode: mode }));
 
-    assert.match(render('numbers'), /may be given as their 0-100 value/);
+    assert.match(render('numbers'), /decimals from 0\.0 to 10\.0/);
 
     // `wording` suppresses numbers for all three scores but hides nothing.
     const wording = render('wording');
-    assert.match(wording, /never the 0-100 value/);
+    assert.match(wording, /never the numeric value/);
     assert.doesNotMatch(wording, /hidden the Ready Score/);
 
     // `hide` additionally withholds Ready entirely.

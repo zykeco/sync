@@ -1,3 +1,5 @@
+import { inferValueType as inferSharedValueType } from '@zykeco/data-api';
+
 export type MetricValueType =
   | 'seconds'
   | 'minutes'
@@ -6,6 +8,7 @@ export type MetricValueType =
   | 'percent'
   | 'ratio'
   | 'score'
+  | 'score_0_10'
   | 'count'
   | 'kcal'
   | 'meters'
@@ -54,6 +57,8 @@ const SUFFIX_RULES: SuffixRule[] = [
 export function inferValueType(metricKey: string): MetricValueType {
   const override = OVERRIDES[metricKey];
   if (override) return override;
+  // The composite scores, the Load parts and their baselines (0.0 to 10.0) follow the shared rule.
+  if (inferSharedValueType(metricKey) === 'score_0_10') return 'score_0_10';
   for (const rule of SUFFIX_RULES) {
     if (metricKey.endsWith(rule.suffix)) return rule.type;
   }

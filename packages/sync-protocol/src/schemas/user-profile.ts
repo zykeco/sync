@@ -325,9 +325,12 @@ const DURATION_GUIDANCE: Record<DurationFormat, string> = {
 const BAND_WORDS =
   'band words — poor, fair, good or excellent, and for Load under, optimal or over';
 
+const SCORE_SCALE =
+  'Composite scores (Ready, Sleep, Load) are decimals from 0.0 to 10.0, shown with one decimal (e.g. 7.4): never round them to an integer or read them as out of 100.';
+
 const SCORE_GUIDANCE: Record<ScoreDisplayMode, string> = {
-  numbers: 'Composite scores (Ready, Sleep, Load) may be given as their 0-100 value.',
-  wording: `The user asked not to see score numbers. Describe the composite scores (Ready, Sleep, Load) with ${BAND_WORDS} — never the 0-100 value, and never a numeric target range.`,
+  numbers: `${SCORE_SCALE} They may be given as that value with its decimal.`,
+  wording: `The user asked not to see score numbers. Describe the composite scores (Ready, Sleep, Load) with ${BAND_WORDS} — never the numeric value, and never a numeric target range.`,
   hide: `The user has hidden the Ready Score. Never state, imply or refer to a Ready Score value, band or trend, and do not offer to look it up; its rows are already withheld from tool results. Sleep and Load remain available but must be described with ${BAND_WORDS} — never as numbers, and never with a numeric target range.`,
 };
 

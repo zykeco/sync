@@ -111,7 +111,7 @@ export function buildTools(db: Db): ToolDefinition[] {
     {
       name: 'list_daily_metrics',
       description:
-        'List daily metrics with a `valueType` annotation inferred from the metric key (e.g. sleep_optimum_s → seconds).',
+        'List daily metrics with a `valueType` annotation inferred from the metric key (e.g. sleep_optimum_s → seconds). The composite scores `ready_score`, `sleep_score` and `load_score`, the `load_*` parts and their baselines are `score_0_10`: decimals from 0.0 to 10.0 (e.g. 7.4), never integers and never out of 100.',
       inputSchema: Type.Object(
         {
           isoDateFrom: Type.Optional(IsoDate),
