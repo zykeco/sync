@@ -205,7 +205,6 @@ describe('renderPreferenceInstructions', () => {
   it('names exactly the stored-at-ten-times scores, and only for numbers', () => {
     for (const key of [
       'ready_score',
-      'sleep_score',
       'load_score',
       'load_target',
       'load_cardio',
@@ -220,7 +219,17 @@ describe('renderPreferenceInstructions', () => {
     }
     // Other Load metrics (a count, a ratio, a status) pass through the mirror unscaled.
     assert.doesNotMatch(SCORE_SCALE_NOTE, /load_activity_count|load_ratio|load_status/);
-    assert.match(SCORE_SCALE_NOTE, /other `load_\*` metrics included, is as stored/);
+    assert.match(
+      SCORE_SCALE_NOTE,
+      /every other value is as stored, other `load_\*` metrics included/,
+    );
+    // Daily Sleep is uploaded on the app scale; only the sleep session's `sleepScore` is stored at ten times.
+    assert.match(
+      SCORE_SCALE_NOTE,
+      /the daily metric `sleep_score`, which is already on the app scale/,
+    );
+    const scaledList = SCORE_SCALE_NOTE.slice(0, SCORE_SCALE_NOTE.indexOf('every other value'));
+    assert.doesNotMatch(scaledList, /`sleep_score`/);
     assert.match(SCORE_SCALE_NOTE, /When one of these is given as a number/);
   });
 
