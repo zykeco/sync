@@ -1,5 +1,15 @@
 # @zykeco/data-api
 
+## 0.21.1
+
+### Patch Changes
+
+- [#56](https://github.com/zykeco/sync/pull/56) [`d6763d0`](https://github.com/zykeco/sync/commit/d6763d02281672b8a4a95b416e153e6d2af11415) Thanks [@ps73](https://github.com/ps73)! - Tell AI clients how a stored score maps to the app. Ready, Sleep and Load, and the Load parts, are stored at ten times the value the app shows (71 is shown as 7.1), so clients quoted them as integers out of 100. The new `SCORE_SCALE_NOTE` says to divide by 10 and give one decimal; the `numbers` guidance, the score-carrying tool descriptions of the self-hosted server and the REST schema descriptions carry it. The `wording` and `hide` modes now say "never the numeric value".
+
+- Updated dependencies [[`d6763d0`](https://github.com/zykeco/sync/commit/d6763d02281672b8a4a95b416e153e6d2af11415)]:
+  - @zykeco/sync-protocol@0.21.1
+  - @zykeco/server-core@0.21.1
+
 ## 0.21.0
 
 ### Minor Changes
