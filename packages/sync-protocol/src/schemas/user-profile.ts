@@ -333,7 +333,7 @@ const BAND_WORDS =
  * repeat it in their score-carrying tool descriptions, so a client without synced preferences reads it too.
  */
 export const SCORE_SCALE_NOTE =
-  'Ready, Sleep and Load scores, the Load parts and the score fields of sleep sessions and activities come on the scale the app shows (e.g. 7.1). When one is given as a number, give it as it is, rounded to one decimal: never multiply it by 10 or call a score out of 100.';
+  'The typed tools (list_daily_metrics, list_sleep_sessions, list_activities, get_activity) give Ready, Sleep and Load scores, the Load parts and the score fields of sleep sessions and activities on the scale the app shows (e.g. 7.1). When one is given as a number, give it as it is, rounded to one decimal: never multiply it by 10 or call a score out of 100.';
 
 /**
  * `query_collection` returns stored records unconverted: its filters compare stored values in SQL, so its
@@ -342,8 +342,15 @@ export const SCORE_SCALE_NOTE =
 export const STORED_SCORE_NOTE =
   'Values are returned as stored and not converted: scores here are not on the scale the app shows. For Ready, Sleep and Load scores, use the specialized list_* and get_activity tools, which give them as the app shows them.';
 
+/**
+ * The guidance is attached to every tool result, `query_collection`'s included, whose scores are stored values.
+ * So the numbers line says where the app-scale rule stops, and sends the client to a typed tool for a score.
+ */
+const RAW_QUERY_SCORE_RULE =
+  'query_collection returns stored values, not on that scale: never quote a score from its results; read the score with a typed tool instead.';
+
 const SCORE_GUIDANCE: Record<ScoreDisplayMode, string> = {
-  numbers: `Composite scores (Ready, Sleep, Load) may be given as numbers. ${SCORE_SCALE_NOTE}`,
+  numbers: `Composite scores (Ready, Sleep, Load) may be given as numbers. ${SCORE_SCALE_NOTE} ${RAW_QUERY_SCORE_RULE}`,
   wording: `The user asked not to see score numbers. Describe the composite scores (Ready, Sleep, Load) with ${BAND_WORDS} — never the numeric value, and never a numeric target range.`,
   hide: `The user has hidden the Ready Score. Never state, imply or refer to a Ready Score value, band or trend, and do not offer to look it up; its rows are already withheld from tool results. Sleep and Load remain available but must be described with ${BAND_WORDS} — never as numbers, and never with a numeric target range.`,
 };

@@ -303,9 +303,14 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
     return canonical ? withCanonicalMetricKey(row) : row;
   }
 
-  function metricRow(r: RecordRow): McpRow {
-    // On the app scale (see `app-scale.ts`); `query_collection` keeps stored values.
-    const row = metricOnAppScale(metricKeyed(lift(r)));
+  /**
+   * A metric row; a daily one on the app scale (see `app-scale.ts`). Only the daily metrics are stored at ten
+   * times: weekly metrics carry no such contract (the app writes them as computed), and `query_collection`
+   * keeps stored values.
+   */
+  function metricRow(r: RecordRow, collection: 'daily_metrics' | 'weekly_metrics'): McpRow {
+    const lifted = metricKeyed(lift(r));
+    const row = collection === 'daily_metrics' ? metricOnAppScale(lifted) : lifted;
     return { ...row, valueType: valueType(String(row.metricKey ?? '')) };
   }
 
@@ -336,7 +341,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
       orderBy: [`${date} DESC`, `${jx('metricKey')} ASC`],
       limit: limitOf(limit),
     });
-    return mcpRead({ rows: rows.map(metricRow) }, ctx);
+    return mcpRead({ rows: rows.map((r) => metricRow(r, collection)) }, ctx);
   }
 
   /**

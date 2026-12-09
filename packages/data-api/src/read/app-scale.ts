@@ -7,7 +7,7 @@
  * REST and webhooks serve the stored values unchanged; `query_collection` does too, because its filters
  * compare stored values in SQL.
  *
- * What is stored at ten times, as both apps write it:
+ * What is stored at ten times, as both apps write it (weekly metrics have no such contract and stay as stored):
  * - daily metrics `ready_score`, `load_score`, `load_target`, `load_cardio`, `load_movement`,
  *   `load_from_activities`, in either spelling (`body_load_*`), and their `_7d` / `_30d` / `_90d` baselines;
  * - the sleep-session field `sleepScore`;
@@ -40,7 +40,7 @@ export const ACTIVITY_TEN_TIMES_FIELDS: readonly string[] = [
   'movementLoad',
 ];
 
-/** Whether a daily or weekly metric key is stored at ten times the app value. */
+/** Whether a daily metric key is stored at ten times the app value. */
 export function storedAtTenTimes(metricKey: string): boolean {
   const key = canonicalMetricKey(metricKey);
   return (

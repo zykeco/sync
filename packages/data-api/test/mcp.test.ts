@@ -177,6 +177,20 @@ describe('createMcpReader', () => {
         );
       }
 
+      // Weekly metrics have no ten-times contract: a matching key passes through as stored.
+      await put(s, 'weekly_metrics', [
+        rec('ready_score:2026-11-30', {
+          weekStartIsoDate: '2026-11-30',
+          metricKey: 'ready_score',
+          value: 7.2,
+        }),
+      ]);
+      const weekly = (await reader.listWeeklyMetrics({})).result.rows;
+      assert.deepEqual(
+        weekly.map((r) => [r.metricKey, r.value]),
+        [['ready_score', 7.2]],
+      );
+
       // query_collection keeps the stored values: its filters compare them in SQL.
       const queried = (
         await reader.queryCollection({

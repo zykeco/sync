@@ -200,7 +200,7 @@ describe('renderPreferenceInstructions', () => {
     assert.doesNotMatch(text, /metres|miles/);
     assert.doesNotMatch(text, /clock/);
     assert.doesNotMatch(text, /Weeks start/);
-    assert.match(text, /come on the scale the app shows/);
+    assert.match(text, /on the scale the app shows \(e\.g\. 7\.1\)/);
   });
 
   it("gives the typed tools' scores on the app scale and query_collection's as stored", () => {
@@ -213,17 +213,23 @@ describe('renderPreferenceInstructions', () => {
     ]) {
       assert.doesNotMatch(text, /divide/i);
     }
-    assert.match(SCORE_SCALE_NOTE, /come on the scale the app shows/);
+    assert.match(SCORE_SCALE_NOTE, /on the scale the app shows \(e\.g\. 7\.1\)/);
     assert.match(SCORE_SCALE_NOTE, /never multiply it by 10 or call a score out of 100/);
     assert.match(SCORE_SCALE_NOTE, /When one is given as a number/);
     assert.match(STORED_SCORE_NOTE, /returned as stored and not converted/);
+    // Scoped to the typed tools: the same guidance travels with query_collection's raw results.
+    assert.match(SCORE_SCALE_NOTE, /^The typed tools \(list_daily_metrics, list_sleep_sessions/);
+    assert.match(
+      renderPreferenceInstructions(readUserPreferences({ scoreDisplayMode: 'numbers' })),
+      /query_collection returns stored values, not on that scale: never quote a score from its results/,
+    );
   });
 
   it('distinguishes the three score modes', () => {
     const render = (mode: string) =>
       renderPreferenceInstructions(readUserPreferences({ scoreDisplayMode: mode }));
 
-    assert.match(render('numbers'), /come on the scale the app shows/);
+    assert.match(render('numbers'), /on the scale the app shows \(e\.g\. 7\.1\)/);
 
     // `wording` suppresses numbers for all three scores but hides nothing.
     const wording = render('wording');
