@@ -80,7 +80,7 @@ export const DailyMetric = Open(
     isoDate: IsoDate,
     metricKey: Type.String({
       description:
-        'The metric. The composite scores are `ready_score`, `sleep_score` and `load_score`, decimals from 0.0 to 10.0 (e.g. 7.4, never out of 100); the Load parts use `load_*` keys (stored `body_load_*` keys are renamed). Baselines are `<metric>_7d`, `_30d`, `_90d`.',
+        'The metric. The composite scores are `ready_score`, `sleep_score` and `load_score`; the Load parts use `load_*` keys (stored `body_load_*` keys are renamed). Baselines are `<metric>_7d`, `_30d`, `_90d`. These scores, parts and baselines are stored at ten times the value the app shows (71 is shown as 7.1).',
     }),
     value: Type.Number(),
     valueType: Type.Union(
@@ -144,7 +144,11 @@ export const SleepSession = Open(
     sleepConsistencyPct: Opt(Type.Number()),
     sleepMeanStress: Opt(Type.Number()),
     sleepStressBurden: Opt(Type.Number()),
-    sleepScore: Opt(Type.Number({ description: '0..100' })),
+    sleepScore: Opt(
+      Type.Number({
+        description: '0..100, ten times the value the app shows (71 is shown as 7.1)',
+      }),
+    ),
     sleepScoreConfidence: Opt(Type.String()),
     sleepScoreValidNights: Opt(Type.Number()),
     binaryModelVersion: Opt(Type.String()),
@@ -171,9 +175,11 @@ export const Activity = Open(
     calories: Opt(Type.Number({ description: 'kcal' })),
     distanceMeters: Opt(Type.Number()),
     elevationGainMeters: Opt(Type.Number()),
-    loadScore: Opt(Type.Number({ description: '0..100' })),
-    cardioLoad: Opt(Type.Number()),
-    movementLoad: Opt(Type.Number()),
+    loadScore: Opt(
+      Type.Number({ description: 'Ten times the value the app shows (71 is shown as 7.1)' }),
+    ),
+    cardioLoad: Opt(Type.Number({ description: 'Ten times the value the app shows' })),
+    movementLoad: Opt(Type.Number({ description: 'Ten times the value the app shows' })),
     trimp: Opt(Type.Number()),
     hrZoneDistribution: Type.Optional(Type.Unknown()),
     recoveryMinutes: Type.Optional(Type.Unknown()),

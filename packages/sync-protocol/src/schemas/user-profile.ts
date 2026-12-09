@@ -325,11 +325,17 @@ const DURATION_GUIDANCE: Record<DurationFormat, string> = {
 const BAND_WORDS =
   'band words — poor, fair, good or excellent, and for Load under, optimal or over';
 
-const SCORE_SCALE =
-  'Composite scores (Ready, Sleep, Load) are decimals from 0.0 to 10.0, shown with one decimal (e.g. 7.4): never round them to an integer or read them as out of 100.';
+/**
+ * How a stored score maps to what the app shows. The servers hold Ready, Sleep and Load, and the Load parts,
+ * at ten times the app's 0.0 to 10.0 value: the old app's scale, which the new app's mirror keeps by
+ * multiplying on upload. Old-app and new-app rows share it. The guidance and the score-carrying tool
+ * descriptions of both MCP servers repeat this note, so a client without synced preferences reads it too.
+ */
+export const SCORE_SCALE_NOTE =
+  'Ready, Sleep and Load scores and the Load parts (`load_*` metrics, `sleepScore`, `loadScore`, `cardioLoad`, `movementLoad`) are stored at ten times the value the app shows: divide by 10 and give one decimal (71 → 7.1, 74.6 → 7.5). Never quote the stored number or call a score out of 100.';
 
 const SCORE_GUIDANCE: Record<ScoreDisplayMode, string> = {
-  numbers: `${SCORE_SCALE} They may be given as that value with its decimal.`,
+  numbers: `Composite scores (Ready, Sleep, Load) may be given as numbers. ${SCORE_SCALE_NOTE}`,
   wording: `The user asked not to see score numbers. Describe the composite scores (Ready, Sleep, Load) with ${BAND_WORDS} — never the numeric value, and never a numeric target range.`,
   hide: `The user has hidden the Ready Score. Never state, imply or refer to a Ready Score value, band or trend, and do not offer to look it up; its rows are already withheld from tool results. Sleep and Load remain available but must be described with ${BAND_WORDS} — never as numbers, and never with a numeric target range.`,
 };

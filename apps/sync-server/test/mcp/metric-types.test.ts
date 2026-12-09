@@ -34,13 +34,6 @@ describe('inferValueType', () => {
     assert.equal(inferValueType('burn_kcal'), 'kcal');
   });
 
-  it('puts the composite scores and their baselines on the 0.0 to 10.0 scale', () => {
-    assert.equal(inferValueType('ready_score'), 'score_0_10');
-    assert.equal(inferValueType('sleep_score_30d'), 'score_0_10');
-    assert.equal(inferValueType('body_load_score'), 'score_0_10');
-    assert.equal(inferValueType('load_target'), 'score_0_10');
-  });
-
   it('overrides win over suffix', () => {
     assert.equal(inferValueType('steps'), 'count');
     assert.equal(inferValueType('vo2_max'), 'score');

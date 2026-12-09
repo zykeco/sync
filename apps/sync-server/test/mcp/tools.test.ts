@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
+import { SCORE_SCALE_NOTE } from '@zykeco/sync-protocol';
+
 import type { Db } from '../../src/db/client.js';
 import { createDb } from '../../src/db/client.js';
 import { runMigrations } from '../../src/db/migrate.js';
@@ -43,6 +45,44 @@ async function rows(db: Db, name: string, args = {}): Promise<Record<string, any
 }
 
 describe('MCP tools on the data-api read layer', () => {
+  it('states the stored score scale on every tool that returns scores', async () => {
+    const db = await fixture();
+    const byName = new Map(buildTools(db).map((t) => [t.name, t.description]));
+    for (const name of [
+      'list_daily_metrics',
+      'list_weekly_metrics',
+      'list_sleep_sessions',
+      'list_activities',
+      'get_activity',
+    ]) {
+      assert.ok(byName.get(name)?.includes(SCORE_SCALE_NOTE), name);
+    }
+  });
+
+  it('serves old-app and new-app scores on the one stored scale, untouched', async () => {
+    const db = await fixture();
+    // An old-app row (integer id, legacy key) and a new-app mirror row (string id) side by side.
+    await put(db, 'daily_metrics', 7, {
+      isoDate: '2026-08-01',
+      metricKey: 'body_load_score',
+      value: 54,
+    });
+    await put(db, 'daily_metrics', 'load_score:2026-08-02', {
+      isoDate: '2026-08-02',
+      metricKey: 'load_score',
+      value: 61,
+    });
+    // This server keeps stored key spellings (no Load rename), so both rows come back as written.
+    const got = await rows(db, 'list_daily_metrics');
+    assert.deepEqual(
+      got.map((r) => [r.metricKey, r.value, r.valueType]),
+      [
+        ['load_score', 61, 'score'],
+        ['body_load_score', 54, 'score'],
+      ],
+    );
+  });
+
   it('fills a page from the rows behind a hidden Ready Score', async () => {
     const db = await fixture();
     await put(db, 'user_profile', 1, { scoreDisplayMode: 'hide', language: 'en' });

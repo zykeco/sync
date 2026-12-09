@@ -162,25 +162,10 @@ describe('metric keys and value types', () => {
   it('infer value types from overrides and suffixes', () => {
     assert.equal(inferValueType('vo2_max'), 'ml/kg/min');
     assert.equal(inferValueType('sleep_optimum_s'), 'seconds');
-    assert.equal(inferValueType('stress_score'), 'score');
+    // Old-app and new-app rows share one stored scale, so both spellings read the same.
+    assert.equal(inferValueType('load_score'), 'score');
+    assert.equal(inferValueType('body_load_score'), 'score');
     assert.equal(inferValueType('constructor'), 'unknown');
-  });
-
-  it('put the composite scores, the Load parts and their baselines on the 0.0 to 10.0 scale', () => {
-    for (const key of [
-      'ready_score',
-      'sleep_score',
-      'load_score',
-      'load_target',
-      'load_from_activities',
-    ]) {
-      assert.equal(inferValueType(key), 'score_0_10', key);
-    }
-    assert.equal(inferValueType('ready_score_7d'), 'score_0_10');
-    assert.equal(inferValueType('load_cardio_90d'), 'score_0_10');
-    // The legacy spelling reads the same before the rename.
-    assert.equal(inferValueType('body_load_score'), 'score_0_10');
-    assert.equal(inferValueType('ready_score_calc_version'), 'unknown');
   });
 });
 
