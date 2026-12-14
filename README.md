@@ -15,8 +15,8 @@ Zyke's product principle is **Data Openness over Lock-in**: _"Your body, your da
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                    @zykeco/sync-protocol                       │
+┌──────────────────────────────────────────────────────────────┐
+│                    @zykeco/sync-protocol                     │
 │   Schemas · API types · Validation · Wire-format contract    │
 └────────────┬──────────────────┬─────────────────┬────────────┘
              │                  │                 │
