@@ -21,20 +21,20 @@ Zyke's product principle is **Data Openness over Lock-in**: _"Your body, your da
 └────────────┬──────────────────┬─────────────────┬────────────┘
              │                  │                 │
              ▼                  ▼                 ▼
-   ┌──────────────────┐  ┌─────────────┐  ┌──────────────┐
-   │ @zykeco/sync-      │  │ @zykeco/sync- │  │ @zykeco/mcp-   │
-   │ server           │  │ client      │  │ server       │
-   │                  │  │             │  │              │
-   │ Two-Secret auth  │  │ Platform-   │  │ Read-only    │
-   │ Blob storage     │  │ agnostic TS │  │ MCP surface  │
-   │ Read API         │  │ State mach. │  │ over user    │
-   │                  │  │ Retry/queue │  │ data         │
-   └──────────────────┘  └─────────────┘  └──────────────┘
+   ┌──────────────────┐  ┌───────────────┐  ┌──────────────┐
+   │ @zykeco/sync-    │  │ @zykeco/sync- │  │ @zykeco/mcp- │
+   │ server           │  │ client        │  │ server       │
+   │                  │  │               │  │              │
+   │ Two-Secret auth  │  │ Platform-     │  │ Read-only    │
+   │ Blob storage     │  │ agnostic TS   │  │ MCP surface  │
+   │ Read API         │  │ State mach.   │  │ over user    │
+   │                  │  │ Retry/queue   │  │ data         │
+   └──────────────────┘  └───────────────┘  └──────────────┘
                                 │
                                 │ consumed by
                                 ▼
                        ┌──────────────────┐
-                       │   Mobile app     │
+                       │ Mobile app       │
                        │                  │
                        │  Native glue:    │
                        │  - SecureStore   │
