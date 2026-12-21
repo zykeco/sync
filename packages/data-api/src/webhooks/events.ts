@@ -67,12 +67,24 @@ export interface ChangeEventsInput {
 const METRIC_COLLECTIONS = new Set(['daily_metrics', 'weekly_metrics']);
 
 /**
- * Whether a change row names or carries a Ready Score record: a text id that
- * starts with a score key (`ready_score_7d:2026-12-01`), or a payload whose
- * `metricKey` is one.
+ * The metric key the change feed read for a row (`metric_key`): a metric
+ * record's effective key, read with or without its payload, or the key a
+ * tombstone kept; `''` when the row named none, `null` when the feed has none
+ * (another collection, a tombstone written before the change feed kept keys).
+ */
+function keptMetricKey(row: SqlRow): string | null {
+  return typeof row.metric_key === 'string' ? row.metric_key : null;
+}
+
+/**
+ * Whether a change row names or carries a Ready Score record: its metric key
+ * as the change feed read it (an old app's integer id names none), a text id
+ * that starts with a score key (`ready_score_7d:2026-12-01`), or a payload
+ * whose `metricKey` is one.
  */
 function namesScore(row: SqlRow): boolean {
   if (!METRIC_COLLECTIONS.has(String(row.collection))) return false;
+  if (isReadyScoreMetricKey(keptMetricKey(row))) return true;
   const id = row.id;
   if (typeof id === 'string' && isReadyScoreMetricKey(id.split(':', 1)[0])) return true;
   const payload = parseJsonColumn(row.payload) as { metricKey?: unknown } | null;
@@ -82,18 +94,19 @@ function namesScore(row: SqlRow): boolean {
 }
 
 /**
- * The group a change row belongs to, or `null` for none: an upsert's payload
- * when read, else its id; a deletion's metric key as its tombstone kept it
- * (`metric_key`, `''` when the row named none), else, for a tombstone written
- * before the change feed kept keys, its id (see `tombstoneSharing` of the
- * change feed: such a deletion of an integer id reaches only full access).
+ * The group a change row belongs to, or `null` for none: by its metric key as
+ * the change feed read it (an upsert's effective key, with or without its
+ * payload, or the key a deletion's tombstone kept; `''` when the row named
+ * none), else by its payload when read and its id. The last covers other
+ * collections and a tombstone written before the change feed kept keys (see
+ * `tombstoneSharing` of the change feed: such a deletion of an integer id
+ * reaches only full access).
  */
 function rowGroup(row: SqlRow): SharingGroup | null {
   const collection = String(row.collection);
   const id = idOf(row.id);
-  if (row.op === 'delete' && typeof row.metric_key === 'string') {
-    return groupOfRecord(collection, id, { metricKey: row.metric_key });
-  }
+  const kept = keptMetricKey(row);
+  if (kept !== null) return groupOfRecord(collection, id, { metricKey: kept });
   return groupOfRecord(collection, id, parseJsonColumn(row.payload));
 }
 

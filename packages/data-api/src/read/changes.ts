@@ -6,6 +6,7 @@ import {
   type GroupAccess,
   type SharingGroup,
 } from '@zykeco/sync-protocol';
+import { metricKeySql } from '@zykeco/server-core';
 
 import {
   assertCursorState,
@@ -91,11 +92,17 @@ export function changesQuery(options: {
   const inCollections = collections ? ` AND +collection IN (${marks(collections.length)})` : '';
   const collectionArgs: SqlValue[] = collections ? [...collections] : [];
   const recordFilter = ` AND (collection NOT IN ('daily_metrics', 'weekly_metrics') OR ${hiddenScoreFilter(jx('metricKey'))})`;
-  // `metric_key`: the key a tombstone kept (see `tombstoneSharing`), for the
-  // webhook dispatcher, which classifies each row itself.
+  // `metric_key`: the effective metric key of a metric record (`''` when it
+  // names none) and the key a tombstone kept (see `tombstoneSharing`), for the
+  // webhook dispatcher, which classifies each row itself, a thin upsert
+  // included (no payload, and an old app's integer id names no key). Internal:
+  // never part of a change or an event.
+  const recordKey =
+    "CASE WHEN collection IN ('daily_metrics', 'weekly_metrics') " +
+    `THEN coalesce(${metricKeySql({ id: 'records.id', payload: 'records.payload' })}, '') END AS metric_key`;
   const recordColumns = withRecords
-    ? "collection, id, change_seq, updated_at, 'upsert' AS op, payload_version, payload, NULL AS metric_key"
-    : "collection, id, change_seq, updated_at, 'upsert' AS op, NULL AS payload_version, NULL AS payload, NULL AS metric_key";
+    ? `collection, id, change_seq, updated_at, 'upsert' AS op, payload_version, payload, ${recordKey}`
+    : `collection, id, change_seq, updated_at, 'upsert' AS op, NULL AS payload_version, NULL AS payload, ${recordKey}`;
   // Each arm walks its own index in order and stops after a page, so the outer
   // sort sees at most 2 × limit rows whatever the planner does with the union.
   const tombstoneFilter = ` AND ${hiddenScoreIdFilter()}`;

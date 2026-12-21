@@ -407,7 +407,7 @@ describe('webhook sharing: bodies', () => {
     }
   });
 
-  it("names the old app's deletions to a scoped endpoint by the key their tombstone kept", async () => {
+  it("names the old app's upserts and deletions to a scoped thin endpoint by their metric key", async () => {
     const t = await setup({ endpoint: { groups: ['stress'] } });
     try {
       await t.push('daily_metrics', [
@@ -415,6 +415,13 @@ describe('webhook sharing: bodies', () => {
         rec(6, { metricKey: 'rhr', value: 50 }),
       ]);
       await t.engine.dispatch();
+      const upserts = t.memory
+        .deliveries()
+        .map((d) => [(JSON.parse(d.body!) as SentEvent).data.upserted, d.groups]);
+      assert.deepEqual(upserts, [[[5], ['stress']]]);
+      // The key classifies the row; it never travels in the body.
+      const body = t.memory.deliveries()[0]!.body!;
+      assert.ok(!/metric_?key/i.test(body), body);
       const before = t.memory.deliveries().length;
       await t.remove('daily_metrics', [5, 6]);
       await t.engine.dispatch();
@@ -423,6 +430,21 @@ describe('webhook sharing: bodies', () => {
         .slice(before)
         .map((d) => [(JSON.parse(d.body!) as SentEvent).data.deleted, d.groups]);
       assert.deepEqual(deletions, [[[5], ['stress']]]);
+    } finally {
+      t.close();
+    }
+  });
+
+  it("marks a thin body naming an old app's Ready Score row as holding a score", async () => {
+    const t = await setup();
+    try {
+      await t.push('daily_metrics', [rec(8, { metricKey: 'ready_score', value: 70 })]);
+      await t.engine.dispatch();
+      const [d, ...rest] = t.memory.deliveries();
+      assert.equal(rest.length, 0);
+      assert.deepEqual((JSON.parse(d!.body!) as SentEvent).data.upserted, [8]);
+      assert.equal(d!.holdsScore, true);
+      assert.deepEqual(d!.groups, ['scores']);
     } finally {
       t.close();
     }

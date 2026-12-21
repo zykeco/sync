@@ -324,6 +324,41 @@ describe('the change feed and deletions under sharing', () => {
     }
   });
 
+  it("tells a scoped reader the old app's upserts of its groups by their payload key, without records", async () => {
+    const s = await createTestStore();
+    try {
+      await pushRecords(s.client, 'daily_metrics', [
+        rec(5, { isoDate: '2026-12-01', metricKey: 'stress_level', value: 3 }),
+        rec(6, { isoDate: '2026-12-01', metricKey: 'rhr', value: 50 }),
+      ]);
+      const upserts = async (access = FULL_ACCESS) =>
+        (await readChanges(s.client, { limit: 100 }, access)).data.filter((c) => c.op === 'upsert');
+      const stress = await upserts(accessOfGroups(['stress']));
+      assert.deepEqual(
+        stress.map((c) => c.id),
+        [5],
+      );
+      // Thin: no record, and the key that classified the row is not part of the answer.
+      assert.deepEqual(Object.keys(stress[0]!).sort(), [
+        'changeSeq',
+        'collection',
+        'id',
+        'op',
+        'updatedAt',
+      ]);
+      assert.deepEqual(
+        (await upserts(accessOfGroups(['heart']))).map((c) => c.id),
+        [6],
+      );
+      assert.deepEqual(
+        (await upserts()).map((c) => c.id),
+        [5, 6],
+      );
+    } finally {
+      s.close();
+    }
+  });
+
   it('never tells a scoped reader a deletion whose group a tombstone from before the key cannot name', async () => {
     const s = await createTestStore();
     try {
