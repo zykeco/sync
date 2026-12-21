@@ -81,6 +81,11 @@ export const recordTombstones = sqliteTable(
     id: recordId('id').notNull(),
     changeSeq: integer('change_seq').notNull(),
     deletedAt: integer('deleted_at').notNull(),
+    // The metric key of the deleted row, written by the delete trigger since
+    // change feed version 2 (`''`: the row named none; NULL: deleted before
+    // version 2), so the feed can withhold a deletion like its record. The
+    // trigger is hand-written in drizzle/0004_*.sql.
+    metricKey: text('metric_key'),
   },
   (t) => ({
     pk: primaryKey({ columns: [t.collection, t.id] }),
