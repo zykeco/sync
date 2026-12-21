@@ -36,6 +36,16 @@ function sign(payload: Buffer, secret: string): string {
   return createHmac('sha256', secret).update(payload).digest('hex');
 }
 
+/**
+ * The scope claim of a scoped token. A scoped token never becomes a full one:
+ * a list that names no data scope throws (an absent claim means full access).
+ */
+function grantedScopes(scopes: readonly Scope[]): Scope[] {
+  const granted = normalizeScopes(scopes);
+  if (granted.length === 0) throw new Error('a scoped MCP token needs at least one data scope');
+  return granted;
+}
+
 function b64urlEncode(buf: Buffer): string {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
@@ -66,7 +76,7 @@ export function issueToken(
   scopes: readonly Scope[] | null = null,
 ): TokenIssueResult {
   const expiresAt = Math.floor(nowMs / 1000) + env.tokenTtlSeconds;
-  const granted = scopes === null ? null : normalizeScopes(scopes);
+  const granted = scopes === null ? null : grantedScopes(scopes);
   const claim = granted === null ? Buffer.alloc(0) : Buffer.from(granted.join(' '), 'utf8');
   const payload = Buffer.alloc(PAYLOAD_BYTES + claim.length);
   randomBytes(PAYLOAD_RANDOM_BYTES).copy(payload, 0);
@@ -161,7 +171,7 @@ export function issueRefreshToken(
     jti: randomBytes(12).toString('base64url'),
     exp,
     max,
-    ...(scopes === null ? {} : { scope: normalizeScopes(scopes).join(' ') }),
+    ...(scopes === null ? {} : { scope: grantedScopes(scopes).join(' ') }),
   };
   const b64 = b64urlEncode(Buffer.from(JSON.stringify(payload)));
   const sig = sign(Buffer.from(b64), env.tokenSecret);

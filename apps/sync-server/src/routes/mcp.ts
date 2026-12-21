@@ -1,7 +1,12 @@
 import { timingSafeEqual } from 'node:crypto';
 
 import { accessOfScopes, type Scope } from '@zykeco/data-api';
-import { accessOfManifest, FULL_ACCESS, intersectAccess } from '@zykeco/sync-protocol';
+import {
+  accessOfGroups,
+  accessOfManifest,
+  FULL_ACCESS,
+  intersectAccess,
+} from '@zykeco/sync-protocol';
 import { Hono } from 'hono';
 
 import type { Env, McpEnv } from '../env.js';
@@ -95,9 +100,10 @@ export async function mcpServerFor(
   scopes: readonly Scope[] | null,
 ): Promise<McpServer> {
   const { manifest } = await readSharingPolicyOf(db);
-  const granted = scopes === null ? FULL_ACCESS : accessOfScopes(scopes);
-  // A token's scopes are always data scopes (`parseScopeParam`), so `granted` is set.
-  const access = intersectAccess(accessOfManifest(manifest), granted ?? FULL_ACCESS);
+  // A token's scopes are always data scopes (`parseScopeParam`); should none be
+  // left, the connection reads `basics` only, never everything.
+  const granted = scopes === null ? FULL_ACCESS : (accessOfScopes(scopes) ?? accessOfGroups([]));
+  const access = intersectAccess(accessOfManifest(manifest), granted);
   const sharing = { manifest, access };
   return createMcpServer(buildTools(db, sharing), { preferences, sharing });
 }

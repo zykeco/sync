@@ -259,6 +259,18 @@ describe('sharing policy routes', () => {
     assert.deepEqual(await stored(s), []);
   });
 
+  it('keeps the policy when the profile is deleted', async () => {
+    await push(s, 'user_profile', [rec('profile', { unitSystem: 'metric' })]);
+    assert.equal((await put(s, custom('sleep'), 0)).status, 200);
+    const del = await s.send('POST', '/v1/sync/user_profile/delete', { ids: ['profile'] });
+    assert.equal(del.status, 200);
+    assert.deepEqual((await json(del)).deleted, ['profile']);
+    assert.deepEqual(await json(await s.send('GET', '/v1/sync/sharing')), {
+      manifest: custom('sleep'),
+      revision: 1,
+    });
+  });
+
   it('commits the policy and the enforcement together or not at all', async () => {
     await seed(s);
     // Any deletion fails: the enforcement statement of the batch aborts it.

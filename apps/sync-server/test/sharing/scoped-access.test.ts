@@ -163,6 +163,15 @@ describe('scoped MCP tokens', () => {
     });
   });
 
+  it('never issues an empty scope claim, which would read as full access', () => {
+    const env = makeEnv().mcp!;
+    assert.throws(() => issueToken(env, Date.now(), []), /at least one data scope/);
+    assert.throws(
+      () => issueRefreshToken(env, 'cid', Date.now(), undefined, ['webhooks:read']),
+      /at least one data scope/,
+    );
+  });
+
   it('keeps the scopes in a refresh token; one without them stays full access', () => {
     const env = makeEnv().mcp!;
     const scoped = verifyRefreshToken(
