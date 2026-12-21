@@ -1,4 +1,13 @@
-import { isCollection, type Collection } from '@zykeco/sync-protocol';
+import {
+  allowsGroup,
+  COLLECTIONS,
+  FULL_ACCESS,
+  groupsInCollection,
+  isCollection,
+  type Collection,
+  type GroupAccess,
+  type SharingGroup,
+} from '@zykeco/sync-protocol';
 
 import {
   assertCursorState,
@@ -21,6 +30,7 @@ import { readSnapshot } from './context.js';
 import { DEFAULT_LIMIT, MAX_LIMIT } from './list.js';
 import { hiddenScoreFilter, hiddenScoreIdFilter } from './preferences.js';
 import { rawRecord, recordOf } from './records.js';
+import { accessFingerprint, projectRecord, rowCondition, withheldMeta } from './sharing.js';
 
 export interface ChangesParams {
   cursor?: string | undefined;
@@ -43,6 +53,8 @@ export interface ChangesPage {
   data: Change[];
   nextCursor: string;
   hasMore: boolean;
+  /** The groups the requested collections can carry that this reader may not see; absent when none. */
+  meta?: { withheld: SharingGroup[] };
 }
 
 /** `collections=a,b` and `collections=a&collections=b` alike. */
@@ -67,8 +79,14 @@ export function changesQuery(options: {
   collections: readonly Collection[] | null;
   withRecords: boolean;
   limit: number;
+  /**
+   * The reader's effective sharing access (default: everything): records and
+   * deletions of withheld groups are left out, by payload and by id.
+   */
+  access?: GroupAccess | undefined;
 }): SqlStatement {
   const { after, collections, withRecords, limit } = options;
+  const access = options.access ?? FULL_ACCESS;
   // Unary `+` keeps the collection term out of index selection: with it, SQLite
   // may pick a `(collection, …)` index and sort everything after the cursor.
   const inCollections = collections ? ` AND +collection IN (${marks(collections.length)})` : '';
@@ -80,18 +98,54 @@ export function changesQuery(options: {
   // Each arm walks its own index in order and stops after a page, so the outer
   // sort sees at most 2 × limit rows whatever the planner does with the union.
   const tombstoneFilter = ` AND ${hiddenScoreIdFilter()}`;
+  const sharedRecord = rowCondition(access, { collection: '+collection' });
+  const sharedTombstone = tombstoneSharing(access);
   return {
     sql:
       'SELECT * FROM (' +
       `SELECT * FROM (SELECT ${recordColumns} FROM records ` +
-      `WHERE change_seq > ?${inCollections}${recordFilter} ORDER BY change_seq LIMIT ?) ` +
+      `WHERE change_seq > ?${inCollections}${recordFilter}` +
+      `${sharedRecord ? ` AND ${sharedRecord.sql}` : ''} ORDER BY change_seq LIMIT ?) ` +
       'UNION ALL ' +
       "SELECT * FROM (SELECT collection, id, change_seq, deleted_at AS updated_at, 'delete' AS op, " +
       'NULL AS payload_version, NULL AS payload FROM record_tombstones ' +
-      `WHERE change_seq > ?${inCollections}${tombstoneFilter} ORDER BY change_seq LIMIT ?)` +
+      `WHERE change_seq > ?${inCollections}${tombstoneFilter}` +
+      `${sharedTombstone ? ` AND ${sharedTombstone}` : ''} ORDER BY change_seq LIMIT ?)` +
       ') ORDER BY change_seq LIMIT ?',
-    args: [after, ...collectionArgs, limit, after, ...collectionArgs, limit, limit],
+    args: [
+      after,
+      ...collectionArgs,
+      ...(sharedRecord?.args ?? []),
+      limit,
+      after,
+      ...collectionArgs,
+      limit,
+      limit,
+    ],
   };
+}
+
+const METRIC_COLLECTIONS: readonly Collection[] = ['daily_metrics', 'weekly_metrics'];
+
+/**
+ * The sharing rule over deletions, which carry no payload: the id decides
+ * (`stress_level:2026-12-01` names its metric key), like `hiddenScoreIdFilter`.
+ *
+ * Integer ids of the metric collections (rows of the deprecated old app) name
+ * no key. They are emitted to every reader that may see some metric group:
+ * the id is an opaque row number that says nothing about the record, and
+ * withholding it would leave a deleted row the reader did receive (its upsert
+ * named a key it may see) behind in its copy forever.
+ */
+function tombstoneSharing(access: GroupAccess): string | null {
+  const condition = rowCondition(access, { collection: '+collection', payload: 'NULL' });
+  if (!condition) return null;
+  const metricGroups = METRIC_COLLECTIONS.flatMap((c) => groupsInCollection(c));
+  if (!metricGroups.some((g) => allowsGroup(access, g))) return condition.sql;
+  return (
+    `(${condition.sql} OR (typeof(id) = 'integer' AND ` +
+    `+collection IN (${METRIC_COLLECTIONS.map((c) => `'${c}'`).join(', ')})))`
+  );
 }
 
 /**
@@ -106,11 +160,17 @@ export function changesQuery(options: {
  * below the prune watermark (deletions it would have needed are gone), answers
  * `410 cursor_expired`: read everything again. So does a cursor issued while
  * the Ready Score was shown when it is hidden now, or the other way round: the
- * feed cannot replay what it skipped nor withdraw what it delivered. When the page is not full the
- * next cursor is the store's head, so entries this caller may not see (hidden
- * scores) never hold a reader back.
+ * feed cannot replay what it skipped nor withdraw what it delivered. The same
+ * holds for the reader's sharing access (a sharing change, a scope change).
+ * When the page is not full the next cursor is the store's head, so entries
+ * this caller may not see (hidden scores, withheld groups) never hold a reader
+ * back. Records come with withheld embedded fields set to null.
  */
-export async function readChanges(client: SqlClient, params: ChangesParams): Promise<ChangesPage> {
+export async function readChanges(
+  client: SqlClient,
+  params: ChangesParams,
+  access: GroupAccess = FULL_ACCESS,
+): Promise<ChangesPage> {
   const limit = params.limit ?? DEFAULT_LIMIT;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) {
     throw badRequest(`limit must be an integer from 1 to ${MAX_LIMIT}`, { parameter: 'limit' });
@@ -120,9 +180,13 @@ export async function readChanges(client: SqlClient, params: ChangesParams): Pro
   const cursor = params.cursor === undefined ? null : decodeFeedCursor(params.cursor);
   const after = cursor?.seq ?? 0;
 
-  const query = changesQuery({ after, collections, withRecords, limit: limit + 1 });
-  const { ctx, meta, results } = await readSnapshot(client, [query]);
-  const state: CursorState = { epoch: meta.epoch, scoreHidden: ctx.scoreHidden };
+  const query = changesQuery({ after, collections, withRecords, limit: limit + 1, access });
+  const { ctx, meta, results } = await readSnapshot(client, [query], { access });
+  const state: CursorState = {
+    epoch: meta.epoch,
+    scoreHidden: ctx.scoreHidden,
+    access: accessFingerprint(access),
+  };
   if (cursor) {
     assertCursorState(cursor, state);
     if (cursor.seq < meta.prunedThrough) throw cursorExpired();
@@ -140,10 +204,19 @@ export async function readChanges(client: SqlClient, params: ChangesParams): Pro
       changeSeq: numberOf(row.change_seq),
       updatedAt: numberOf(row.updated_at),
     };
-    if (withRecords && op === 'upsert') change.record = rawRecord(recordOf(row));
+    if (withRecords && op === 'upsert') {
+      const shared = projectRecord(recordOf(row), access);
+      // The SQL already left out withheld records; a projection only nulls fields.
+      if (shared) change.record = rawRecord(shared);
+    }
     return change;
   });
   const last = data.at(-1);
   const nextSeq = hasMore && last ? last.changeSeq : Math.max(after, meta.head);
-  return { data, nextCursor: encodeFeedCursor(state, nextSeq), hasMore };
+  return {
+    data,
+    nextCursor: encodeFeedCursor(state, nextSeq),
+    hasMore,
+    ...withheldMeta(collections ?? COLLECTIONS, access),
+  };
 }

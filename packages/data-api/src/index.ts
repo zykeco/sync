@@ -37,7 +37,28 @@ export {
   type TimezoneResolver,
   type TimezoneRow,
 } from './read/timezones.js';
-export { readInContext, type ReadContext } from './read/context.js';
+export { readInContext, type ReadContext, type ReadOptions } from './read/context.js';
+export {
+  accessFingerprint,
+  assertCollectionReadable,
+  assertGroupReadable,
+  collectionCondition,
+  FULL_READ_ACCESS,
+  projectPayload,
+  projectRecord,
+  readableCollections,
+  readAccessOf,
+  rowCondition,
+  summarizeAccess,
+  withheldGroups,
+  type ReadAccess,
+} from './read/sharing.js';
+export {
+  MCP_TOOL_GROUPS,
+  mcpQueryCollections,
+  mcpToolVisible,
+  renderSharingInstructions,
+} from './read/mcp-sharing.js';
 export {
   createMcpReader,
   isMcpRead,
@@ -66,6 +87,7 @@ export type {
   McpRow,
   McpTimezoneArgs,
   McpWeeklyMetricArgs,
+  McpWithheld,
 } from './read/mcp.js';
 
 export * from './webhooks/model.js';

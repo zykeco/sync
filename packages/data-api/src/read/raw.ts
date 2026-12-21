@@ -1,4 +1,9 @@
-import { isCollection, type Collection } from '@zykeco/sync-protocol';
+import {
+  FULL_ACCESS,
+  isCollection,
+  type Collection,
+  type GroupAccess,
+} from '@zykeco/sync-protocol';
 
 import { badRequest, notFound } from '../errors.js';
 import {
@@ -23,7 +28,14 @@ import { readSnapshot } from './context.js';
 import { DEFAULT_LIMIT, MAX_LIMIT, recordByIdStatement } from './list.js';
 import { METRIC_KEY_COLLECTIONS } from './metric-keys.js';
 import { hiddenScoreFilter } from './preferences.js';
-import { rawRecord, RECORD_COLUMNS, recordOf } from './records.js';
+import { rawRecord, RECORD_COLUMNS, recordOf, type RecordRow } from './records.js';
+import {
+  accessFingerprint,
+  collectionCondition,
+  projectRecord,
+  withheldFields,
+  withheldMeta,
+} from './sharing.js';
 
 export const MAX_RAW_FILTERS = 8;
 const OPS = { eq: '=', gt: '>', gte: '>=', lt: '<', lte: '<=' } as const;
@@ -78,18 +90,35 @@ export interface RawListParams {
  * SQLite's cross-type ordering (numbers sort before text) would let
  * `value:gt:5` match every record whose `value` is a string.
  */
-function filterCondition(f: RawFilter): Frag {
+function filterCondition(f: RawFilter, withheld: ReadonlySet<string>): Frag {
+  // A withheld field reads as null for this reader, and null matches no filter.
+  if (withheld.has(f.key)) return frag('0');
   const expr = jx(f.key);
   const types = typeof f.value === 'number' ? "('integer', 'real')" : "('text')";
   return frag(`json_type(payload, '$.${f.key}') IN ${types} AND ${expr} ${OPS[f.op]} ?`, f.value);
 }
 
-/** Raw records of one collection, as the app stored them, paginated by id. */
+const projected = (rows: RecordRow[], access: GroupAccess): RecordRow[] =>
+  rows.flatMap((r) => {
+    const shared = projectRecord(r, access);
+    return shared ? [shared] : [];
+  });
+
+/**
+ * Raw records of one collection, as the app stored them, paginated by id.
+ * Records `access` withholds are not read; withheld embedded fields read as
+ * null (also for the filters), and `meta.withheld` names what was withheld.
+ */
 export async function listRawRecords(
   client: SqlClient,
   name: string,
   params: RawListParams,
-): Promise<{ data: Record<string, unknown>[]; nextCursor: string | null }> {
+  access: GroupAccess = FULL_ACCESS,
+): Promise<{
+  data: Record<string, unknown>[];
+  nextCursor: string | null;
+  meta?: { withheld: string[] };
+}> {
   const collection = collectionOf(name);
   const limit = params.limit ?? DEFAULT_LIMIT;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) {
@@ -106,44 +135,65 @@ export async function listRawRecords(
 
   const where = and(
     frag(`collection = ${collectionLiteral(collection)}`),
-    ...filters.map(filterCondition),
+    ...filters.map((f) => filterCondition(f, withheldFields(collection, access))),
     METRIC_KEY_COLLECTIONS.has(collection) ? frag(hiddenScoreFilter(jx('metricKey'))) : undefined,
+    collectionCondition(collection, access),
     cursor ? frag(`id ${order === 'asc' ? '>' : '<'} ?`, bindId(cursor.keys[0]!)) : undefined,
   );
-  const { ctx, meta, results } = await readSnapshot(client, [
-    {
-      sql:
-        `SELECT ${RECORD_COLUMNS} FROM records WHERE ${where.sql} ` +
-        `ORDER BY id ${order === 'asc' ? 'ASC' : 'DESC'} LIMIT ?`,
-      args: [...where.args, limit + 1],
-    },
-  ]);
-  const state: CursorState = { epoch: meta.epoch, scoreHidden: ctx.scoreHidden };
+  const { ctx, meta, results } = await readSnapshot(
+    client,
+    [
+      {
+        sql:
+          `SELECT ${RECORD_COLUMNS} FROM records WHERE ${where.sql} ` +
+          `ORDER BY id ${order === 'asc' ? 'ASC' : 'DESC'} LIMIT ?`,
+        args: [...where.args, limit + 1],
+      },
+    ],
+    { access },
+  );
+  const state: CursorState = {
+    epoch: meta.epoch,
+    scoreHidden: ctx.scoreHidden,
+    access: accessFingerprint(access),
+  };
   if (cursor) assertCursorState(cursor, state);
   const rows = (results[0] ?? []).map(recordOf);
   const page = rows.slice(0, limit);
   const last = page.at(-1);
   return {
-    data: page.map((r) => rawRecord(r)),
+    data: projected(page, access).map((r) => rawRecord(r)),
     nextCursor:
       rows.length > limit && last
         ? encodeListCursor(resource, state, order, [last.id as CursorValue])
         : null,
+    ...withheldMeta([collection], access),
   };
 }
 
-/** One raw record with its attachment (`404` when absent or hidden). */
+/** One raw record with its attachment (`404` when absent, hidden or withheld). */
 export async function getRawRecord(
   client: SqlClient,
   name: string,
   segment: string,
+  access: GroupAccess = FULL_ACCESS,
 ): Promise<Record<string, unknown>> {
   const collection = collectionOf(name);
-  const hidden = METRIC_KEY_COLLECTIONS.has(collection) ? hiddenScoreFilter(jx('metricKey')) : null;
-  const { results } = await readSnapshot(client, [
-    recordByIdStatement(collection, segment, true, hidden),
-  ]);
+  const hidden = METRIC_KEY_COLLECTIONS.has(collection)
+    ? frag(hiddenScoreFilter(jx('metricKey')))
+    : undefined;
+  const { results } = await readSnapshot(
+    client,
+    [
+      recordByIdStatement(collection, segment, true, [
+        hidden,
+        collectionCondition(collection, access),
+      ]),
+    ],
+    { access },
+  );
   const row = results[0]?.[0];
-  if (!row) throw notFound(`no ${collection} record with id ${segment}`);
-  return rawRecord(recordOf(row), true);
+  const shared = row ? projectRecord(recordOf(row), access) : null;
+  if (!shared) throw notFound(`no ${collection} record with id ${segment}`);
+  return rawRecord(shared, true);
 }

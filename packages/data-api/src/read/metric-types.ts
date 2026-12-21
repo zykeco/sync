@@ -18,7 +18,7 @@ export const METRIC_VALUE_TYPES = [
 export type MetricValueType = (typeof METRIC_VALUE_TYPES)[number];
 
 /** Keys whose name does not follow the suffix convention. */
-const OVERRIDES: Record<string, MetricValueType> = {
+export const METRIC_VALUE_TYPE_OVERRIDES: Readonly<Record<string, MetricValueType>> = {
   steps: 'count',
   active_calories: 'kcal',
   total_calories: 'kcal',
@@ -48,7 +48,9 @@ const SUFFIX_RULES: readonly (readonly [suffix: string, type: MetricValueType])[
 ];
 
 export function inferValueType(metricKey: string): MetricValueType {
-  const override = Object.hasOwn(OVERRIDES, metricKey) ? OVERRIDES[metricKey] : undefined;
+  const override = Object.hasOwn(METRIC_VALUE_TYPE_OVERRIDES, metricKey)
+    ? METRIC_VALUE_TYPE_OVERRIDES[metricKey]
+    : undefined;
   if (override) return override;
   for (const [suffix, type] of SUFFIX_RULES) {
     if (metricKey.endsWith(suffix)) return type;

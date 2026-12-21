@@ -132,6 +132,7 @@ async function setup(
     collections: null,
     events: null,
     includeRecords: false,
+    groups: null,
     enabled: true,
     disabledReason: null,
     configRevision: 1,

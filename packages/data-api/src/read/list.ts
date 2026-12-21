@@ -1,4 +1,4 @@
-import type { Collection } from '@zykeco/sync-protocol';
+import { FULL_ACCESS, type Collection, type GroupAccess } from '@zykeco/sync-protocol';
 
 import {
   assertCursorState,
@@ -25,6 +25,7 @@ import { readSnapshot, type ReadContext } from './context.js';
 import { hiddenScoreFilter } from './preferences.js';
 import { parseInstant, parseIsoDate } from './ranges.js';
 import { idCandidates, RECORD_COLUMNS, recordOf, type RecordRow } from './records.js';
+import { accessFingerprint, collectionCondition, projectRecord, withheldMeta } from './sharing.js';
 
 export const DEFAULT_LIMIT = 100;
 export const MAX_LIMIT = 1000;
@@ -90,6 +91,16 @@ export interface ListPage {
   [extra: string]: unknown;
 }
 
+/** A stored record presented for a reader: projected through its access first, then shaped. */
+function presentFor(
+  def: ListResourceDef,
+  record: RecordRow,
+  ctx: ReadContext,
+): Record<string, unknown> | null {
+  const shared = projectRecord(record, ctx.access);
+  return shared ? def.present(shared, ctx) : null;
+}
+
 function rangeConditions(def: ListResourceDef, params: ListParams): Frag[] {
   const range = def.range;
   if (!range) return [];
@@ -142,13 +153,16 @@ const bindSortValue = (value: CursorValue, isId: boolean): SqlValue =>
 /**
  * One page of a typed resource, keyset-paginated over `(sort keys…, id)` in
  * one direction. Records whose required sort keys are missing cannot be ordered and are
- * left out. Score hiding runs in SQL, so a page is never short because of it
- * and the row count reveals nothing.
+ * left out. Score hiding and the sharing rows run in SQL, so a page is never
+ * short because of them and the row count reveals nothing; withheld embedded
+ * fields are then set to null. `meta.withheld` names the groups this resource
+ * can carry that `access` withholds (absent when nothing is).
  */
 export async function listResource(
   client: SqlClient,
   def: ListResourceDef,
   params: ListParams,
+  access: GroupAccess = FULL_ACCESS,
 ): Promise<ListPage> {
   const limit = limitOf(params);
   const order: SortOrder = params.order ?? 'desc';
@@ -171,6 +185,7 @@ export async function listResource(
     ...conditions,
     ...(def.filters?.(params) ?? []),
     def.hideScores ? frag(hiddenScoreFilter(jx('metricKey'))) : undefined,
+    collectionCondition(def.collection, access),
     after
       ? frag(
           `(${[...sortExprs, 'id'].join(', ')}) ${cmp} (${marks(after.length)})`,
@@ -197,16 +212,20 @@ export async function listResource(
         args: [...where.args, limit + 1],
       },
     ],
-    { timezones: def.timezones ?? false },
+    { timezones: def.timezones ?? false, access },
   );
-  const state: CursorState = { epoch: meta.epoch, scoreHidden: ctx.scoreHidden };
+  const state: CursorState = {
+    epoch: meta.epoch,
+    scoreHidden: ctx.scoreHidden,
+    access: accessFingerprint(access),
+  };
   if (cursor) assertCursorState(cursor, state);
 
   const rows = results[0] ?? [];
   const page = rows.slice(0, limit);
   const data: Record<string, unknown>[] = [];
   for (const row of page) {
-    const presented = def.present(recordOf(row), ctx);
+    const presented = presentFor(def, recordOf(row), ctx);
     if (presented) data.push(presented);
   }
   const last = page.at(-1);
@@ -217,30 +236,35 @@ export async function listResource(
           last.id as CursorValue,
         ])
       : null;
-  return { data, nextCursor, ...(def.extra?.(data, ctx, params) ?? {}) };
+  return {
+    data,
+    nextCursor,
+    ...(def.extra?.(data, ctx, params) ?? {}),
+    ...withheldMeta([def.collection], access),
+  };
 }
 
-/** One record of a typed resource by its id (`404` when absent or hidden). */
+/** One record of a typed resource by its id (`404` when absent, hidden or withheld). */
 export async function getResource(
   client: SqlClient,
   def: ListResourceDef,
   segment: string,
+  access: GroupAccess = FULL_ACCESS,
 ): Promise<Record<string, unknown>> {
   if (!def.byId) throw notFound();
+  const sharing = collectionCondition(def.collection, access);
   const { ctx, results } = await readSnapshot(
     client,
     [
-      recordByIdStatement(
-        def.collection,
-        segment,
-        def.byId.attachment,
-        def.hideScores ? hiddenScoreFilter(jx('metricKey')) : null,
-      ),
+      recordByIdStatement(def.collection, segment, def.byId.attachment, [
+        def.hideScores ? frag(hiddenScoreFilter(jx('metricKey'))) : undefined,
+        sharing,
+      ]),
     ],
-    { timezones: def.timezones ?? false },
+    { timezones: def.timezones ?? false, access },
   );
   const row = results[0]?.[0];
-  const presented = row ? def.present(recordOf(row), ctx) : null;
+  const presented = row ? presentFor(def, recordOf(row), ctx) : null;
   if (!presented) throw notFound(`no ${def.name} record with id ${segment}`);
   return presented;
 }
@@ -250,16 +274,17 @@ export function recordByIdStatement(
   collection: string,
   segment: string,
   withAttachment: boolean,
-  extraCondition?: string | null,
+  extraConditions: readonly (Frag | undefined)[] = [],
 ): SqlStatement {
   const ids = idCandidates(segment);
   const columns = withAttachment ? `${RECORD_COLUMNS}, attachment` : RECORD_COLUMNS;
+  const where = and(
+    frag(`collection = ${collectionLiteral(collection)}`),
+    frag(`id IN (${marks(ids.length)})`, ...ids.map(bindId)),
+    ...extraConditions,
+  );
   return {
-    sql:
-      `SELECT ${columns} FROM records WHERE collection = ${collectionLiteral(collection)} ` +
-      `AND id IN (${marks(ids.length)})` +
-      (extraCondition ? ` AND ${extraCondition}` : '') +
-      " ORDER BY typeof(id) = 'integer' DESC LIMIT 1",
-    args: ids.map(bindId),
+    sql: `SELECT ${columns} FROM records WHERE ${where.sql} ORDER BY typeof(id) = 'integer' DESC LIMIT 1`,
+    args: where.args,
   };
 }

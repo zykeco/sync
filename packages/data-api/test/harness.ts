@@ -8,19 +8,31 @@ import {
   CHANGE_FEED_PRUNE_TOMBSTONES,
   CHANGE_FEED_WIPE_BEGIN,
   CHANGE_FEED_WIPE_END,
+  enforceSharing,
 } from '@zykeco/server-core';
-import type { RecordId, RecordWrite } from '@zykeco/sync-protocol';
+import {
+  accessOfManifest,
+  intersectAccess,
+  SHARE_EVERYTHING,
+  type RecordId,
+  type RecordWrite,
+  type SharingManifest,
+} from '@zykeco/sync-protocol';
 import { Hono, type Context } from 'hono';
 
 import {
+  accessOfScopes,
   apiErrorResponse,
   buildDataWipedDelivery,
   createDataRoutes,
+  createMcpReader,
+  hasScope,
   createMemoryWebhookStore,
   createWebhookEngine,
   createWebhookRoutes,
   DATA_API_INDEXES,
   newWebhookEndpoint,
+  type McpReader,
   type Principal,
   type Scope,
   type WebhookEventType,
@@ -105,18 +117,39 @@ interface ServerOptions {
   webhooks?: 'api' | 'environment';
 }
 
+/** The MCP tools as both servers name them, mapped to the shared reader's methods. */
+const MCP_TOOLS: Record<string, (reader: McpReader, args: never) => Promise<{ result: unknown }>> =
+  {
+    query_collection: (r, a) => r.queryCollection(a),
+    list_user_timezones: (r, a) => r.listUserTimezones(a),
+    get_user_profile: (r) => r.getUserProfile(),
+    get_user_preferences: (r) => r.getUserPreferences(),
+    list_daily_metrics: (r, a) => r.listDailyMetrics(a),
+    list_weekly_metrics: (r, a) => r.listWeeklyMetrics(a),
+    list_daily_stress_burden: (r, a) => r.listDailyStressBurden(a),
+    list_heart_rate_minute: (r, a) => r.listHeartRateMinute(a),
+    list_sleep_sessions: (r, a) => r.listSleepSessions(a),
+    list_hr_zone_history: (r, a) => r.listHrZoneHistory(a),
+    list_activities: (r, a) => r.listActivities(a),
+    get_activity: (r, a) => r.getActivity(a),
+    list_log_entries: (r, a) => r.listLogEntries(a),
+    list_assessments: (r, a) => r.listAssessments(a),
+  };
+
 /** The data API mounted on a plain Hono app, with tokens minted per scope set. */
 export async function createConformanceHarness(
   options: ServerOptions = {},
 ): Promise<ConformanceHarness> {
   const store = await createTestStore();
   const tokens = new Map<string, readonly Scope[]>();
+  let manifest: SharingManifest = SHARE_EVERYTHING;
+  let revision = 0;
   const app = new Hono();
   const authorize = (c: Context, scope: Scope | null) => {
     const header = c.req.header('authorization') ?? '';
     const scopes = tokens.get(header.replace(/^Bearer /, ''));
     if (!scopes) return apiErrorResponse(401, 'unauthorized', 'a valid bearer token is required');
-    if (scope !== null && !scopes.includes(scope)) {
+    if (scope !== null && !hasScope(scopes, scope)) {
       return apiErrorResponse(403, 'insufficient_scope', `this endpoint needs ${scope}`);
     }
     return { scopes, keyId: 'test-key' } satisfies Principal;
@@ -127,6 +160,7 @@ export async function createConformanceHarness(
       server: options.server ?? 'self-hosted',
       authorize,
       openStore: () => store.client,
+      sharingOf: () => manifest,
       openApiWebhooks: options.webhooks !== undefined,
     }),
   );
@@ -140,6 +174,7 @@ export async function createConformanceHarness(
   const engine = createWebhookEngine({
     store: memory.store,
     openRecords: () => store.client,
+    sharingOf: () => manifest,
     now: () => clock,
     fetch: (async (url: string, init: RequestInit) => {
       sent.push({
@@ -205,6 +240,27 @@ export async function createConformanceHarness(
     },
     // Sync writes run in the owner's send gate, as the webhook contract requires.
     push: (collection, rows) => engine.exclusive(() => pushRecords(store.client, collection, rows)),
+    // The policy change in the servers' order: policy, drain, store, webhook copies.
+    async setSharing(next) {
+      manifest = next;
+      revision += 1;
+      await engine.drainUser();
+      await engine.exclusive(async () => {
+        await enforceSharing(store.client, next);
+      });
+      await engine.purgeForSharing({ revision, manifest: next });
+    },
+    async mcp(scopes, tool, args) {
+      const granted = accessOfScopes(scopes);
+      if (!granted) throw new Error('no data scope');
+      const run = MCP_TOOLS[tool];
+      if (!run) throw new Error(`unknown tool: ${tool}`);
+      const reader = createMcpReader(store.client, {
+        access: intersectAccess(accessOfManifest(manifest), granted),
+        manifest,
+      });
+      return (await run(reader, args as never)).result;
+    },
     async remove(collection, ids) {
       await store.client.batch(
         ids.map((id) => ({
