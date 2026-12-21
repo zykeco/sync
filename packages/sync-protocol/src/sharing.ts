@@ -283,6 +283,7 @@ export const SHARING_RULES: SharingRules = {
     heart_rate_minute: { group: 'heart_rate_minute' },
     hr_zone_history: { group: 'heart' },
     instant_metrics: { group: 'body' },
+    spo2_readings: { group: 'body' },
     vo2max_calibrations: { group: 'heart' },
     body_state_events: { group: 'body' },
     log_entries: { group: 'logs' },
@@ -319,6 +320,9 @@ export const SHARING_RULES: SharingRules = {
       skin_temp: 'body',
       spo2: 'body',
       spo2_low: 'body',
+      spo2_day_avg: 'body',
+      spo2_day_min: 'body',
+      spo2_day_max: 'body',
       mood: 'logs',
     },
     prefixes: [

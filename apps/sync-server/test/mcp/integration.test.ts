@@ -147,6 +147,16 @@ async function seed(ctx: TestContext): Promise<void> {
     }),
   );
 
+  await ctx.db.insert(records).values(
+    rec('spo2_readings', 450, {
+      measuredAtUtc: Date.UTC(2024, 4, 19, 10, 0, 0),
+      value: 97,
+      source: 'automatic',
+      deviceId: '0851550',
+      updatedAt: 1,
+    }),
+  );
+
   await ctx.db.insert(records).values([
     rec('heart_rate_minute', 400, {
       minuteStartUtc: Date.UTC(2024, 4, 19, 10, 0, 0),
@@ -563,6 +573,7 @@ describe('MCP HTTP integration', () => {
       'list_hr_zone_history',
       'list_log_entries',
       'list_sleep_sessions',
+      'list_spo2_readings',
       'list_user_timezones',
       'list_weekly_metrics',
       'query_collection',
@@ -698,6 +709,32 @@ describe('MCP HTTP integration', () => {
     };
     assert.equal(page2.rows.length, 1);
     assert.equal(page2.nextCursor, null);
+  });
+
+  it('list_spo2_readings returns readings with measuredAtTz and filters by source', async () => {
+    const list = async (args: Record<string, unknown>) => {
+      const { body } = await callMcp(ctx.url, token, 'tools/call', {
+        name: 'list_spo2_readings',
+        arguments: args,
+      });
+      return (
+        toolResult(body).structuredContent as { rows: { value: number; measuredAtTz: string }[] }
+      ).rows;
+    };
+    const rows = await list({ source: 'automatic' });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.value, 97);
+    assert.equal(rows[0]!.measuredAtTz, '2024-05-19T12:00:00+02:00');
+    assert.deepEqual(await list({ source: 'on_demand' }), []);
+    assert.equal((await list({ deviceId: '0851550' })).length, 1);
+  });
+
+  it('list_spo2_readings refuses a numeric deviceId instead of finding nothing', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'list_spo2_readings',
+      arguments: { deviceId: 851550 },
+    });
+    assert.ok(body.error ?? toolResult(body).isError);
   });
 
   it('list_sleep_sessions decorates timezone + duration fields', async () => {

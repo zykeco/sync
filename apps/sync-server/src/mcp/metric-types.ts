@@ -26,6 +26,12 @@ const OVERRIDES: Record<string, MetricValueType> = {
   weight: 'kilograms',
   height: 'meters',
   sleep_efficiency: 'ratio',
+  // Percent, although the names say nothing about it and `_min` reads as minutes.
+  spo2: 'percent',
+  spo2_low: 'percent',
+  spo2_day_avg: 'percent',
+  spo2_day_min: 'percent',
+  spo2_day_max: 'percent',
 };
 
 interface SuffixRule {

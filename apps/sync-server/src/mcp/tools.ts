@@ -12,9 +12,11 @@ import {
   RECORD_ID_MAX_LENGTH,
   RecordId,
   SCORE_SCALE_NOTE,
+  SPO2_READING_SOURCES,
   STORED_SCORE_NOTE,
   type GroupAccess,
   type SharingManifest,
+  type Spo2ReadingSource,
 } from '@zykeco/sync-protocol';
 
 import type { Db } from '../db/client.js';
@@ -207,6 +209,29 @@ export function buildTools(
         cursor?: number;
         limit?: number;
       }) => reader.listHeartRateMinute(args),
+    },
+
+    {
+      name: 'list_spo2_readings',
+      description:
+        'List single SpO2 (blood oxygen) readings of a Zyke Band in percent, day and night, newest first. `source` is `automatic` (the band measured on its own) or `on_demand` (the user started it). `measuredAtTz` is the offset-aware ISO string of `measuredAtUtc`; fromUtcMs/toUtcMs are inclusive. `deviceId` is text: pass it exactly as returned. A list with as many rows as `limit` may be cut off: continue with toUtcMs set to the oldest `measuredAtUtc` and skip ids you already have. For one value per day use list_daily_metrics: `spo2`/`spo2_low` cover the night, `spo2_day_avg`/`spo2_day_min`/`spo2_day_max` the whole day (automatic readings only). Wrist readings are less exact than a finger clip and not a diagnosis; do not judge a single low value.',
+      inputSchema: Type.Object(
+        {
+          fromUtcMs: Type.Optional(UnixMs),
+          toUtcMs: Type.Optional(UnixMs),
+          deviceId: Type.Optional(Type.String({ minLength: 1, maxLength: RECORD_ID_MAX_LENGTH })),
+          source: Type.Optional(Type.Union(SPO2_READING_SOURCES.map((s) => Type.Literal(s)))),
+          limit: Limit,
+        },
+        { additionalProperties: false },
+      ),
+      handler: (args: {
+        fromUtcMs?: number;
+        toUtcMs?: number;
+        deviceId?: string;
+        source?: Spo2ReadingSource;
+        limit?: number;
+      }) => reader.listSpo2Readings(args),
     },
 
     {

@@ -10,6 +10,7 @@ import {
   type LogDefinitionRead,
   type SharingGroup,
   type SharingManifest,
+  type Spo2ReadingSource,
   type UserPreferences,
 } from '@zykeco/sync-protocol';
 import { collectionGroup } from '@zykeco/server-core';
@@ -141,6 +142,17 @@ export interface McpHeartRateArgs {
   limit?: number | undefined;
 }
 
+export interface McpSpo2Args {
+  /** Earliest `measuredAtUtc` (UTC ms, inclusive). */
+  fromUtcMs?: number | undefined;
+  /** Latest `measuredAtUtc` (UTC ms, inclusive). */
+  toUtcMs?: number | undefined;
+  /** Text as stored: a serial can start with a zero. */
+  deviceId?: string | undefined;
+  source?: Spo2ReadingSource | undefined;
+  limit?: number | undefined;
+}
+
 export interface McpHrZoneArgs {
   effectiveFromDate?: string | undefined;
   limit?: number | undefined;
@@ -252,6 +264,8 @@ export interface McpReader {
   listHeartRateMinute(
     args: McpHeartRateArgs,
   ): Promise<McpRead<{ rows: McpRow[]; nextCursor: number | null }>>;
+  /** Single SpO₂ readings, newest first. */
+  listSpo2Readings(args: McpSpo2Args): Promise<McpRead<{ rows: McpRow[] }>>;
   listSleepSessions(args: McpDateRangeArgs): Promise<McpRead<{ rows: McpRow[] } & McpWithheld>>;
   listHrZoneHistory(args: McpHrZoneArgs): Promise<McpRead<{ rows: McpRow[] }>>;
   listActivities(args: McpActivityArgs): Promise<McpRead<{ rows: McpRow[] } & McpWithheld>>;
@@ -604,6 +618,32 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
       const lastMinute = last ? finiteOrNull(last.payload.minuteStartUtc) : null;
       return mcpRead(
         { rows: decorated, nextCursor: rows.length === limit ? lastMinute : null },
+        ctx,
+      );
+    },
+
+    async listSpo2Readings(args) {
+      const measured = jx('measuredAtUtc');
+      const { rows, ctx } = await read({
+        collection: 'spo2_readings',
+        where: [
+          when(args.fromUtcMs, () => frag(`${measured} >= ?`, args.fromUtcMs!)),
+          when(args.toUtcMs, () => frag(`${measured} <= ?`, args.toUtcMs!)),
+          when(args.deviceId, () => frag(`${jx('deviceId')} = ?`, args.deviceId!)),
+          when(args.source, () => frag(`${jx('source')} = ?`, args.source!)),
+        ],
+        orderBy: [`${measured} DESC`, 'id DESC'],
+        limit: limitOf(args.limit),
+        timezones: true,
+      });
+      return mcpRead(
+        {
+          rows: rows.map((r) => {
+            const row = lift(r);
+            const at = finiteOrNull(row.measuredAtUtc);
+            return { ...row, measuredAtTz: at === null ? null : zoneIso(ctx, at) };
+          }),
+        },
         ctx,
       );
     },

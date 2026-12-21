@@ -405,6 +405,43 @@ describe('createMcpReader', () => {
     }
   });
 
+  it('lists SpO₂ readings newest first, by range, source and device', async () => {
+    const s = await createTestStore();
+    try {
+      const h = (i: number) => Date.UTC(2026, 11, 1, i);
+      await put(s, 'user_timezones', [
+        rec('tz', {
+          timezone: 'Europe/Berlin',
+          type: 'initial',
+          utcOffsetMinutes: 60,
+          effectiveFrom: h(0),
+        }),
+      ]);
+      await put(s, 'spo2_readings', [
+        rec(`a:${h(1)}`, { measuredAtUtc: h(1), value: 97, source: 'automatic', deviceId: 'a' }),
+        rec(`a:${h(2)}`, { measuredAtUtc: h(2), value: 95, source: 'automatic', deviceId: 'a' }),
+        rec('manual', { measuredAtUtc: h(3), value: 98, source: 'on_demand', deviceId: '0851550' }),
+      ]);
+      const reader = createMcpReader(s.client);
+      const list = async (args: Parameters<typeof reader.listSpo2Readings>[0]) =>
+        (await reader.listSpo2Readings(args)).result.rows;
+      const all = await list({});
+      assert.deepEqual(
+        all.map((r) => r.id),
+        ['manual', `a:${h(2)}`, `a:${h(1)}`],
+      );
+      assert.equal(all[0]!.measuredAtTz, '2026-12-01T04:00:00+01:00');
+      const valuesOf = async (args: Parameters<typeof list>[0]) =>
+        (await list(args)).map((r) => r.value);
+      assert.deepEqual(await valuesOf({ fromUtcMs: h(1), toUtcMs: h(2) }), [95, 97]);
+      assert.deepEqual(await valuesOf({ source: 'on_demand' }), [98]);
+      assert.deepEqual(await valuesOf({ deviceId: 'a', limit: 1 }), [95]);
+      assert.deepEqual(await valuesOf({ deviceId: '0851550' }), [98]);
+    } finally {
+      s.close();
+    }
+  });
+
   it('reads an activity by its id as given, with its attachment', async () => {
     const s = await createTestStore();
     try {

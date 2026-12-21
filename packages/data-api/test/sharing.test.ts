@@ -104,6 +104,7 @@ describe('MCP tools and sharing', () => {
     'list_weekly_metrics',
     'list_daily_stress_burden',
     'list_heart_rate_minute',
+    'list_spo2_readings',
     'list_sleep_sessions',
     'list_hr_zone_history',
     'list_activities',
