@@ -128,6 +128,7 @@ const MCP_TOOLS: Record<string, (reader: McpReader, args: never) => Promise<{ re
     list_weekly_metrics: (r, a) => r.listWeeklyMetrics(a),
     list_daily_stress_burden: (r, a) => r.listDailyStressBurden(a),
     list_heart_rate_minute: (r, a) => r.listHeartRateMinute(a),
+    list_spo2_readings: (r, a) => r.listSpo2Readings(a),
     list_sleep_sessions: (r, a) => r.listSleepSessions(a),
     list_hr_zone_history: (r, a) => r.listHrZoneHistory(a),
     list_activities: (r, a) => r.listActivities(a),

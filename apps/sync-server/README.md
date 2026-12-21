@@ -101,7 +101,7 @@ later.
 
 Known collections (anything else answers 404): `daily_metrics`, `weekly_metrics`, `sleep_sessions`,
 `user_timezones`, `user_profile`, `daily_stress_burden`, `heart_rate_minute`, `hr_zone_history`,
-`activities`, `instant_metrics`, `log_entries`, `log_types`, `body_state_events`,
+`activities`, `instant_metrics`, `spo2_readings`, `log_entries`, `log_types`, `body_state_events`,
 `vo2max_calibrations`, `assessment_snapshots`, `assessment_metrics`.
 
 ### Generic hard-delete

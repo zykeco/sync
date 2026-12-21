@@ -35,6 +35,7 @@ export const MCP_TOOL_GROUPS: Readonly<Record<string, readonly SharingGroup[]>> 
   list_weekly_metrics: metricGroups('weekly_metrics'),
   list_daily_stress_burden: ['stress'],
   list_heart_rate_minute: ['heart_rate_minute'],
+  list_spo2_readings: ['body'],
   list_sleep_sessions: ['sleep'],
   list_hr_zone_history: ['heart'],
   list_activities: ['activity'],

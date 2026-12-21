@@ -427,6 +427,23 @@ export const InstantMetric = Open(
   'A single measurement',
 );
 
+export const Spo2Reading = Open(
+  {
+    ...Envelope,
+    measuredAtUtc: UtcMs,
+    measuredAtTz: TzIso,
+    value: Opt(Type.Number({ description: 'Blood oxygen saturation in percent' })),
+    source: Opt(
+      Type.String({
+        description:
+          '`automatic` (the band measured on its own, day or night) or `on_demand` (the user started it)',
+      }),
+    ),
+    deviceId: Opt(Type.Union([Type.String(), Type.Number()])),
+  },
+  'A single SpO₂ reading',
+);
+
 export const Timezone = Open(
   {
     ...Envelope,

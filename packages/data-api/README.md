@@ -68,20 +68,21 @@ mode and the guidance under another. `isMcpRead(value)` tells such an answer fro
 
 ## Endpoints
 
-| Endpoint                                                                                | Notes                                                               |
-| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `GET /v1/data/collections`                                                              | collections with record counts                                      |
-| `GET /v1/data/daily-metrics`, `weekly-metrics`                                          | `from`, `to` (ISO dates, inclusive), `metric` (repeatable)          |
-| `GET /v1/data/sleep-sessions`, `/{id}`                                                  | `from`, `to` (ISO dates)                                            |
-| `GET /v1/data/activities`, `/{id}`                                                      | `from`, `to` (instants); heart rate samples only on `/{id}`         |
-| `GET /v1/data/heart-rate`                                                               | `from`, `to` required (instants, at most 7 days), `deviceId`        |
-| `GET /v1/data/stress-burden`, `hr-zones`                                                | ISO date ranges                                                     |
-| `GET /v1/data/log-entries`                                                              | `from`, `to`, `definition`, `include=definitions`                   |
-| `GET /v1/data/body-state-events`, `vo2max-calibrations`, `instant-metrics`, `timezones` | instant ranges; `kind` on instant metrics                           |
-| `GET /v1/data/assessments`, `assessment-metrics`                                        | `from`, `to` on `weekStartIsoDate` (ISO dates); `metric` on metrics |
-| `GET /v1/data/profile`, `preferences`                                                   | singletons (`data: null` without a profile)                         |
-| `GET /v1/data/records/{collection}`, `/{id}`                                            | raw, experimental; up to 8 `filter=key:op:value`                    |
-| `GET /v1/data/changes`                                                                  | the change feed: `cursor`, `collections`, `include=records`         |
+| Endpoint                                                                                | Notes                                                                      |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `GET /v1/data/collections`                                                              | collections with record counts                                             |
+| `GET /v1/data/daily-metrics`, `weekly-metrics`                                          | `from`, `to` (ISO dates, inclusive), `metric` (repeatable)                 |
+| `GET /v1/data/sleep-sessions`, `/{id}`                                                  | `from`, `to` (ISO dates)                                                   |
+| `GET /v1/data/activities`, `/{id}`                                                      | `from`, `to` (instants); heart rate samples only on `/{id}`                |
+| `GET /v1/data/heart-rate`                                                               | `from`, `to` required (instants, at most 7 days), `deviceId`               |
+| `GET /v1/data/spo2-readings`                                                            | `from`, `to` (instants), `deviceId`, `source` (`automatic` or `on_demand`) |
+| `GET /v1/data/stress-burden`, `hr-zones`                                                | ISO date ranges                                                            |
+| `GET /v1/data/log-entries`                                                              | `from`, `to`, `definition`, `include=definitions`                          |
+| `GET /v1/data/body-state-events`, `vo2max-calibrations`, `instant-metrics`, `timezones` | instant ranges; `kind` on instant metrics                                  |
+| `GET /v1/data/assessments`, `assessment-metrics`                                        | `from`, `to` on `weekStartIsoDate` (ISO dates); `metric` on metrics        |
+| `GET /v1/data/profile`, `preferences`                                                   | singletons (`data: null` without a profile)                                |
+| `GET /v1/data/records/{collection}`, `/{id}`                                            | raw, experimental; up to 8 `filter=key:op:value`                           |
+| `GET /v1/data/changes`                                                                  | the change feed: `cursor`, `collections`, `include=records`                |
 
 Instants are UTC milliseconds or ISO 8601 date-times with a zone, as `[from, to)`. Lists are
 newest first (`order=asc` reverses), `limit` 1 to 1000 (default 100), and continue with the opaque

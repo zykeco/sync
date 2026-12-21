@@ -39,6 +39,15 @@ function assessmentMetricFilter(params: ListParams): Frag | undefined {
   return frag(`${jx('metricKey')} IN (${marks(keys.length)})`, ...keys);
 }
 
+/** `deviceId = ?`. The app sends device ids as text; old rows may carry an integer. */
+function deviceFilter(params: ListParams): Frag | undefined {
+  if (params.deviceId === undefined) return undefined;
+  const n = /^\d{1,15}$/.test(params.deviceId) ? Number(params.deviceId) : null;
+  return n === null
+    ? frag(`${jx('deviceId')} = ?`, params.deviceId)
+    : frag(`${jx('deviceId')} IN (?, ?)`, params.deviceId, n);
+}
+
 /** An Assessment snapshot: `calibrating` as a boolean. */
 export function assessmentSnapshotRow(r: RecordRow): Record<string, unknown> {
   const row = flatten(r);
@@ -211,16 +220,7 @@ export const LIST_RESOURCES: readonly ListResourceDef[] = [
     collection: 'heart_rate_minute',
     sort: ['minuteStartUtc'],
     range: { key: 'minuteStartUtc', kind: 'instant', required: true, maxSpanMs: 7 * DAY_MS },
-    filters: (p) => {
-      if (p.deviceId === undefined) return [];
-      // The app sends device ids as text; old rows may carry an integer.
-      const n = /^\d{1,15}$/.test(p.deviceId) ? Number(p.deviceId) : null;
-      return [
-        n === null
-          ? frag(`${jx('deviceId')} = ?`, p.deviceId)
-          : frag(`${jx('deviceId')} IN (?, ?)`, p.deviceId, n),
-      ];
-    },
+    filters: (p) => [deviceFilter(p)],
     timezones: true,
     present: (r, ctx) => {
       const row = flatten(r);
@@ -298,6 +298,22 @@ export const LIST_RESOURCES: readonly ListResourceDef[] = [
     present: (r, ctx) => {
       const row = flatten(r);
       addTz(row, ctx, [['recordedAtUtc', 'recordedAtTz']]);
+      return row;
+    },
+  },
+  {
+    name: 'spo2-readings',
+    collection: 'spo2_readings',
+    sort: ['measuredAtUtc'],
+    range: { key: 'measuredAtUtc', kind: 'instant' },
+    filters: (p) => [
+      deviceFilter(p),
+      p.source === undefined ? undefined : frag(`${jx('source')} = ?`, p.source),
+    ],
+    timezones: true,
+    present: (r, ctx) => {
+      const row = flatten(r);
+      addTz(row, ctx, [['measuredAtUtc', 'measuredAtTz']]);
       return row;
     },
   },

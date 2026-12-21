@@ -18,6 +18,7 @@ describe('COLLECTIONS', () => {
       'log_entries',
       'log_types',
       'sleep_sessions',
+      'spo2_readings',
       'user_profile',
       'user_timezones',
       'vo2max_calibrations',

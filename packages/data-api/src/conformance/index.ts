@@ -398,6 +398,40 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
     );
 
     it(
+      'lists SpO₂ readings by range, source and device, under the body group',
+      withSession(async (s) => {
+        await s.h.push('spo2_readings', [
+          rec(`dev:${T0}`, {
+            measuredAtUtc: T0,
+            value: 97,
+            source: 'automatic',
+            deviceId: 'dev',
+          }),
+          rec('tapped', {
+            measuredAtUtc: T0 + HOUR,
+            value: 98,
+            source: 'on_demand',
+            deviceId: 'dev',
+          }),
+          rec(`other:${T0 + DAY}`, {
+            measuredAtUtc: T0 + DAY,
+            value: 95,
+            source: 'automatic',
+            deviceId: 'other',
+          }),
+        ]);
+        const path = '/v1/data/spo2-readings';
+        assert.deepEqual(ids(await s.json(path)), [`other:${T0 + DAY}`, 'tapped', `dev:${T0}`]);
+        assert.deepEqual(ids(await s.json(`${path}?from=${T0}&to=${T0 + HOUR}`)), [`dev:${T0}`]);
+        assert.deepEqual(ids(await s.json(`${path}?source=on_demand`)), ['tapped']);
+        assert.deepEqual(ids(await s.json(`${path}?deviceId=other`)), [`other:${T0 + DAY}`]);
+        await expectError(await s.get(`${path}?source=manual`), 400, 'bad_request');
+        await s.h.setSharing({ v: 1, mode: 'custom', groups: ['sleep'] });
+        await expectError(await s.get(path), 403, 'not_shared');
+      }),
+    );
+
+    it(
       'presents activities flat, with samples and parsed JSON only on the single record',
       withSession(async (s) => {
         await s.h.push('activities', [
@@ -624,7 +658,7 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
           count: number;
           path: string;
         }[];
-        assert.equal(collections.length, 16);
+        assert.equal(collections.length, 17);
         assert.deepEqual(
           collections.find((c) => c.name === 'daily_metrics'),
           {

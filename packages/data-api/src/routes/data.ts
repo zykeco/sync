@@ -265,6 +265,25 @@ const RESOURCE_DOCS = new Map<string, ResourceDocs>([
     },
   ],
   [
+    'spo2-readings',
+    {
+      summary: 'Single SpO₂ readings, day and night',
+      description:
+        'Every reading of a Zyke Band. The nightly mean and low (`spo2`, `spo2_low`) and the values of the whole day (`spo2_day_avg`, `spo2_day_min`, `spo2_day_max`, automatic readings only) are daily metrics.',
+      schema: S.Spo2Reading,
+      query: [
+        ...instantRange('measuredAtUtc'),
+        { name: 'deviceId', kind: 'string', description: 'Only this device' },
+        {
+          name: 'source',
+          kind: 'string',
+          enum: ['automatic', 'on_demand'],
+          description: 'Only automatic readings, or only those the user started',
+        },
+      ],
+    },
+  ],
+  [
     'assessments',
     {
       summary: 'Weekly Assessment snapshots',
@@ -308,6 +327,7 @@ function listParamsOf(query: RouteInput['query']): ListParams {
     deviceId: str('deviceId'),
     definition: str('definition'),
     kind: str('kind'),
+    source: str('source'),
     include: list('include'),
   };
 }

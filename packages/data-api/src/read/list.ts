@@ -37,11 +37,12 @@ export interface ListParams {
   limit?: number | undefined;
   order?: SortOrder | undefined;
   cursor?: string | undefined;
-  /** Repeatable filters (`metric`), the single-valued ones (`deviceId`, `definition`, `kind`). */
+  /** Repeatable filters (`metric`), the single-valued ones (`deviceId`, `definition`, `kind`, `source`). */
   metric?: string[] | undefined;
   deviceId?: string | undefined;
   definition?: string | undefined;
   kind?: string | undefined;
+  source?: string | undefined;
   include?: string[] | undefined;
 }
 

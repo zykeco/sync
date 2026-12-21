@@ -20,6 +20,7 @@ export const COLLECTIONS = [
   'hr_zone_history',
   'activities',
   'instant_metrics',
+  'spo2_readings',
   'log_entries',
   'log_types',
   'body_state_events',

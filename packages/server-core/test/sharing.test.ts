@@ -280,6 +280,7 @@ describe('sharingRowCondition', () => {
       ['log_entries', 'l1', {}],
       ['assessment_metrics', 'm1', {}],
       ['instant_metrics', 'i1', {}],
+      ['spo2_readings', 'o1', {}],
       ['unknown_collection', 'u1', {}],
       ['daily_metrics', 'rhr:2026-12-01', { metricKey: 'rhr' }],
       ['daily_metrics', 'stress_level:2026-12-01', { metricKey: 'stress_level' }],
