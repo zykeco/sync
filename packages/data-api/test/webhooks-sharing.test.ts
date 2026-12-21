@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import {
   accessOfGroups,
   FULL_ACCESS,
+  OPTIONAL_SHARING_GROUPS,
   SHARE_EVERYTHING,
   SHARING_GROUPS,
   type RecordWrite,
@@ -130,7 +131,7 @@ async function setup(
     },
     push: (collection: string, rows: RecordWrite[]) =>
       pushRecords(records.client, collection, rows),
-    async remove(collection: string, ids: string[]) {
+    async remove(collection: string, ids: (string | number)[]) {
       await records.client.batch(
         ids.map((id) => ({
           sql: 'DELETE FROM records WHERE collection = ? AND id = ?',
@@ -372,12 +373,56 @@ describe('webhook sharing: bodies', () => {
     }
   });
 
-  it('marks a thin body naming an id of no group with every group', async () => {
+  it('marks a body naming an id of no group as needing full access, not as every group', async () => {
     const t = await setup();
     try {
       await t.push('daily_metrics', [rec(7, { metricKey: 'legacy', value: 1 })]);
       await t.engine.dispatch();
-      assert.deepEqual(t.memory.deliveries()[0]!.groups, [...SHARING_GROUPS]);
+      assert.equal(t.memory.deliveries()[0]!.groups, null);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('never puts a row of no group into a body for a custom manifest, even one listing every group', async () => {
+    for (const includeRecords of [false, true]) {
+      const t = await setup({ endpoint: { includeRecords } });
+      try {
+        t.setManifest(custom(...SHARING_GROUPS));
+        await t.push('daily_metrics', [
+          rec(7, { metricKey: 'legacy', value: 1 }),
+          metric('rhr', '2026-12-01', 50),
+        ]);
+        await t.remove('daily_metrics', [7]);
+        await t.engine.dispatch();
+        const [d, ...rest] = t.memory.deliveries();
+        assert.equal(rest.length, 0);
+        const event = JSON.parse(d!.body!) as SentEvent;
+        assert.deepEqual(event.data.upserted, ['rhr:2026-12-01']);
+        assert.deepEqual(event.data.deleted, []);
+        assert.deepEqual(d!.groups, ['heart']);
+      } finally {
+        t.close();
+      }
+    }
+  });
+
+  it("names the old app's deletions to a scoped endpoint by the key their tombstone kept", async () => {
+    const t = await setup({ endpoint: { groups: ['stress'] } });
+    try {
+      await t.push('daily_metrics', [
+        rec(5, { metricKey: 'stress_level', value: 3 }),
+        rec(6, { metricKey: 'rhr', value: 50 }),
+      ]);
+      await t.engine.dispatch();
+      const before = t.memory.deliveries().length;
+      await t.remove('daily_metrics', [5, 6]);
+      await t.engine.dispatch();
+      const deletions = t.memory
+        .deliveries()
+        .slice(before)
+        .map((d) => [(JSON.parse(d.body!) as SentEvent).data.deleted, d.groups]);
+      assert.deepEqual(deletions, [[[5], ['stress']]]);
     } finally {
       t.close();
     }
@@ -769,6 +814,130 @@ describe('webhook sharing: routes', () => {
         'webhooks:write',
       ]);
       assert.equal(retried.status, 202);
+    } finally {
+      t.close();
+    }
+  });
+
+  /** Every group scope, and no `data:read`. */
+  const allGroupScopes = OPTIONAL_SHARING_GROUPS.map((g) => `data:read:${g}` as Scope);
+
+  it('shows and retries a body that needs full access only with data:read, and sends it only while everything is shared', async () => {
+    const t = await setup({
+      endpoint: { includeRecords: true },
+      respond: () => new Response('{"echo":"legacy"}', { status: 500 }),
+    });
+    try {
+      await t.push('daily_metrics', [rec(7, { metricKey: 'legacy', value: 1 })]);
+      await t.engine.tick();
+      const [d] = t.memory.deliveries();
+      assert.equal(d!.groups, null);
+      assert.equal(d!.status, 'pending');
+      const call = routes(t);
+      type Log = { data: { body: unknown; responseExcerpt: unknown; groups: unknown }[] };
+      const log = async (scopes: Scope[]) =>
+        (await (await call('GET', '/v1/webhooks/ep1/deliveries', scopes)).json()) as Log;
+
+      const groupsOnly = await log([...allGroupScopes, 'webhooks:read']);
+      assert.equal(groupsOnly.data[0]!.groups, null);
+      assert.equal(groupsOnly.data[0]!.body, null);
+      assert.equal(groupsOnly.data[0]!.responseExcerpt, null);
+      const full = await log(['data:read', 'webhooks:read']);
+      assert.notEqual(full.data[0]!.body, null);
+      assert.equal(full.data[0]!.responseExcerpt, '{"echo":"legacy"}');
+
+      const retryPath = `/v1/webhooks/ep1/deliveries/${d!.id}/retry`;
+      assert.deepEqual(
+        await code(await call('POST', retryPath, [...allGroupScopes, 'webhooks:write'])),
+        [403, 'insufficient_scope'],
+      );
+      assert.equal((await call('POST', retryPath, ['data:read', 'webhooks:write'])).status, 202);
+
+      // A custom manifest listing every group is not everything: the log
+      // hides the body and the send refuses it.
+      t.setManifest(custom(...SHARING_GROUPS));
+      assert.equal((await log(['data:read', 'webhooks:read'])).data[0]!.body, null);
+      t.setResponder(() => new Response('ok'));
+      t.sent.length = 0;
+      const [result] = await t.engine.deliverDue();
+      assert.equal(result!.outcome, 'cancelled');
+      assert.equal(t.sent.length, 0);
+      assert.equal((await t.memory.store.getDelivery(d!.id))!.status, 'cancelled');
+    } finally {
+      t.close();
+    }
+  });
+
+  it('purges a body that needs full access on a narrowing to any custom manifest', async () => {
+    const t = await setup({ respond: () => new Response('ok') });
+    try {
+      await t.push('daily_metrics', [rec(7, { metricKey: 'legacy', value: 1 })]);
+      await t.push('activities', [rec('a1', { startedAtUtc: T0 })]);
+      await t.engine.tick();
+      const before = t.memory.deliveries();
+      assert.deepEqual(
+        before.map((d) => [d.groups, d.status]).sort((a) => (a[0] === null ? 1 : -1)),
+        [
+          [['activity'], 'succeeded'],
+          [null, 'succeeded'],
+        ],
+      );
+      await t.memory.store.purgeForSharing({
+        revision: 1,
+        manifest: custom(...SHARING_GROUPS),
+        deliveries: [],
+      });
+      const after = t.memory.deliveries();
+      assert.equal(after.find((d) => d.groups === null)!.body, null);
+      // A thin body of groups still shared keeps its body.
+      assert.notEqual(after.find((d) => d.groups !== null)!.body, null);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('needs scopes covering a thin delivery to retry it, deletions included; events without data need webhooks:write alone', async () => {
+    const t = await setup({ respond: () => new Response('', { status: 500 }) });
+    try {
+      await t.push('daily_metrics', [metric('stress_level', '2026-12-01', 3)]);
+      await t.remove('daily_metrics', ['stress_level:2026-12-01']);
+      await t.engine.tick();
+      const [d] = t.memory.deliveries();
+      const event = JSON.parse(d!.body!) as SentEvent;
+      assert.deepEqual(event.data.deleted, ['stress_level:2026-12-01']);
+      assert.equal(d!.holdsRecords, false);
+      assert.deepEqual(d!.groups, ['stress']);
+      const call = routes(t);
+      const retryPath = `/v1/webhooks/ep1/deliveries/${d!.id}/retry`;
+      for (const scopes of [
+        ['webhooks:write'],
+        ['data:read:sleep', 'webhooks:write'],
+      ] as Scope[][]) {
+        assert.deepEqual(
+          await code(await call('POST', retryPath, scopes)),
+          [403, 'insufficient_scope'],
+          scopes.join(','),
+        );
+      }
+      assert.deepEqual(
+        await code(
+          await call('POST', '/v1/webhooks/ep1/deliveries/nope/retry', ['webhooks:write']),
+        ),
+        [404, 'not_found'],
+      );
+      assert.equal(
+        (await call('POST', retryPath, ['data:read:stress', 'webhooks:write'])).status,
+        202,
+      );
+
+      const tested = await call('POST', '/v1/webhooks/ep1/test', ['webhooks:write']);
+      assert.equal(tested.status, 202);
+      const testId = ((await tested.json()) as { data: { id: string } }).data.id;
+      assert.equal(
+        (await call('POST', `/v1/webhooks/ep1/deliveries/${testId}/retry`, ['webhooks:write']))
+          .status,
+        202,
+      );
     } finally {
       t.close();
     }

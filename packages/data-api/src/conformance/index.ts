@@ -922,10 +922,10 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
         // An integer id is an opaque row number: its deletion names no key and
         // carries no value, and a reader never received row 6 under this
         // visibility (cursors expire when it changes). Only that some row was
-        // deleted shows. Withholding integer-id deletions would leave every
-        // deleted old-app row behind in every consumer, as a tombstone cannot
-        // tell a score row from any other. Text ids name their key and stay
-        // withheld.
+        // deleted shows. The Ready Score rule reads a deletion's id alone, so
+        // withholding integer-id deletions would leave every deleted old-app
+        // row behind in every consumer. Text ids name their key and stay
+        // withheld. (Data sharing reads the key the tombstone kept instead.)
         const next = await feed(s, start.nextCursor);
         assert.deepEqual(
           next.data.map((c) => [c.id, c.op]),
@@ -1226,6 +1226,55 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
         assert.deepEqual(
           fullAfter.data.map((c) => c.id),
           ['stress_level:2026-12-01', 'sleep_optimum_s:2026-12-01', 'd1', 'n1'],
+        );
+      }),
+    );
+
+    it(
+      "tells a scoped reader the deletions of the old app's rows of its groups, and no others",
+      withSession(async (s) => {
+        const stressOnly = await s.h.token(['data:read:stress']);
+        if (!stressOnly) return;
+        // Rows of the deprecated old app: an integer id, the key only in the payload.
+        await s.h.push('daily_metrics', [
+          rec(5, { isoDate: '2026-12-01', metricKey: 'stress_level', value: 3 }),
+          rec(6, { isoDate: '2026-12-01', metricKey: 'rhr', value: 50 }),
+          rec(7, { isoDate: '2026-12-01', metricKey: 'no_such_metric', value: 1 }),
+        ]);
+        const scopedFeed = async (cursor: string | null) => {
+          const query = cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`;
+          const res = await s.get(`/v1/data/changes${query}`, stressOnly);
+          const body = (await res.json()) as {
+            data: Record<string, unknown>[];
+            nextCursor: string;
+          };
+          assert.equal(res.status, 200, JSON.stringify(body));
+          return body;
+        };
+        const start = await scopedFeed(null);
+        assert.deepEqual(
+          start.data.map((c) => c.id),
+          [5],
+        );
+        const fullStart = await feed(s, null);
+        // One id per call: a server may delete the ids of one request in any order.
+        for (const id of [5, 6, 7]) await s.h.remove('daily_metrics', [id]);
+
+        // The deletion of a row reaches exactly the readers its record reached:
+        // an id that names no key tells nothing of another group's rows.
+        const after = await scopedFeed(start.nextCursor);
+        assert.deepEqual(
+          after.data.map((c) => [c.id, c.op]),
+          [[5, 'delete']],
+        );
+        const fullAfter = await feed(s, fullStart.nextCursor);
+        assert.deepEqual(
+          fullAfter.data.map((c) => [c.id, c.op]),
+          [
+            [5, 'delete'],
+            [6, 'delete'],
+            [7, 'delete'],
+          ],
         );
       }),
     );
@@ -1626,6 +1675,16 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
         const testEvent = events(s).at(-1)!;
         assert.equal(testEvent.event.type, 'webhook.test');
         assert.ok(signedWith(testEvent, thin.secret));
+        // An event without data is retried with webhooks:write alone.
+        const testRetried = await call(
+          s,
+          'POST',
+          `/v1/webhooks/${thin.id}/deliveries/${tested.data.id as string}/retry`,
+          writeOnly ?? full,
+        );
+        assert.equal(testRetried.status, 202, await testRetried.clone().text());
+        await w.tick();
+        assert.equal(events(s).at(-1)!.headers['webhook-id'], tested.data.id);
 
         w.respondWith(500);
         await s.h.push('activities', [rec('a1', { startedAtUtc: T0 })]);
@@ -1634,7 +1693,12 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
         const deliveryId = failed.headers['webhook-id']!;
         const retryPath = `/v1/webhooks/${thin.id}/deliveries/${deliveryId}/retry`;
         w.respondWith(200);
-        const retried = await call(s, 'POST', retryPath, writeOnly ?? full);
+        if (writeOnly) {
+          // A thin body names records by id: retrying it needs data scopes covering them.
+          await expectError(await call(s, 'POST', retryPath, writeOnly), 403, 'insufficient_scope');
+        }
+        const activityWriter = await s.h.token(['data:read:activity', 'webhooks:write']);
+        const retried = await call(s, 'POST', retryPath, activityWriter ?? full);
         assert.equal(retried.status, 202);
         await w.tick();
         const resent = events(s).at(-1)!;

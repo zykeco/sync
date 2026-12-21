@@ -1,6 +1,5 @@
 import {
   accessOfManifest,
-  allowsGroup,
   intersectAccess,
   SHARE_EVERYTHING,
   type SharingManifest,
@@ -10,7 +9,7 @@ import { changesQuery } from '../read/changes.js';
 import { readSnapshot } from '../read/context.js';
 import { accessFingerprint } from '../read/sharing.js';
 import { numberOf, type SqlClient, type SqlRow } from '../sql.js';
-import { endpointAccess } from './endpoints.js';
+import { accessCoversGroups, endpointAccess } from './endpoints.js';
 import {
   buildChangeDeliveries,
   buildResyncDelivery,
@@ -371,15 +370,16 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
   }
 
   /**
-   * Whether the owner still shares every group a delivery's body may carry.
-   * `null`: no answer (the attempt is held).
+   * Whether the owner still shares every group a delivery's body may carry:
+   * for a body that needs full access (`groups: null`), whether the owner
+   * shares everything (`mode: 'all'`; a `custom` manifest never passes, even
+   * one listing every group). `null`: no answer (the attempt is held).
    */
   async function stillShared(delivery: WebhookDelivery): Promise<boolean | null> {
     if (!deps.sharingOf || delivery.eventType !== 'records.changed') return true;
-    if (delivery.groups.length === 0) return true;
+    if (delivery.groups !== null && delivery.groups.length === 0) return true;
     try {
-      const access = accessOfManifest(await manifestNow());
-      return delivery.groups.every((g) => allowsGroup(access, g));
+      return accessCoversGroups(accessOfManifest(await manifestNow()), delivery.groups);
     } catch {
       return null;
     }
@@ -765,6 +765,11 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
     scoreHidden: scoreHiddenNow,
     /** Whether the sharing fence is up (bounded; an error or no answer counts as up). */
     sharingFenced: fencedNow,
+    /**
+     * The owner's manifest now (`sharingOf`, bounded; throws when it fails or
+     * does not answer in time; everything without `sharingOf`).
+     */
+    sharing: manifestNow,
     drainUser,
     purgeForSharing,
     headCursor,

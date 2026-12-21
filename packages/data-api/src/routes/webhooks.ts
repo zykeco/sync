@@ -1,6 +1,11 @@
 import { Type, type TSchema } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
-import { allowsGroup, SHARING_GROUPS, type GroupAccess } from '@zykeco/sync-protocol';
+import {
+  accessOfManifest,
+  intersectAccess,
+  SHARING_GROUPS,
+  type GroupAccess,
+} from '@zykeco/sync-protocol';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 
 import { ApiError, badRequest, notFound } from '../errors.js';
@@ -9,6 +14,7 @@ import * as S from '../schemas/index.js';
 import { accessOfScopes, type Authorize, type Principal, type Scope } from '../scopes.js';
 import type { WebhookEngine } from '../webhooks/engine.js';
 import {
+  accessCoversGroups,
   applyEndpointPatch,
   changeNeedsDataRead,
   newEndpointId,
@@ -138,10 +144,16 @@ const CreatedWebhookEndpointView = Type.Object({
 
 const WebhookDeliveryView = Type.Object({
   ...S.WebhookDelivery.properties,
-  groups: Type.Array(GroupName, {
-    description:
-      'The data groups the body may contain; the body and the response excerpt are shown only with data scopes covering them',
-  }),
+  groups: Type.Union([
+    Type.Array(GroupName, {
+      description:
+        'The data groups the body may contain, ids included; empty for an event without data. The body and the response excerpt are shown only with data scopes covering them, on what the user shares now',
+    }),
+    Type.Null({
+      description:
+        'The body needs full access (a row in it names no group): shown and retried only with `data:read`, and shown and sent only while the user shares everything',
+    }),
+  ]),
   body: Type.Union([
     Type.Unknown({
       description:
@@ -290,7 +302,7 @@ export function webhookRouteTable(): WebhookRoute[] {
       path: '/v1/webhooks/:id/deliveries/:deliveryId/retry',
       summary: 'Retry a delivery',
       description:
-        'Queues one more attempt with the same `webhook-id` and body. A delivery whose body holds records needs data scopes covering its `groups` too. `410 delivery_expired` once the body is gone, the configuration changed, the data was wiped or the Ready Score it names is hidden; `423 data_deleting` while a change of what the user shares is being enforced.',
+        'Queues one more attempt with the same `webhook-id` and body. A `records.changed` delivery (records or only ids) needs data scopes covering its `groups` too (`null`: `data:read`); events without data need `webhooks:write` alone. `410 delivery_expired` once the body is gone, the configuration changed, the data was wiped or the Ready Score it names is hidden; `423 data_deleting` while a change of what the user shares is being enforced.',
       scope: 'webhooks:write',
       pathParams: [ID, DELIVERY_ID],
       query: [],
@@ -325,17 +337,16 @@ export function endpointView(e: WebhookEndpoint) {
 /**
  * A delivery as the API shows it. The body and the response excerpt only when
  * `bodies` (the caller holds a data scope and no fence is up), when `access`
- * (the caller's, from its scopes; omitted: not checked) allows every group of
- * the delivery, and never for a delivery that names the Ready Score while it
+ * (the caller's, from its scopes and what the user shares now; omitted: not
+ * checked) covers the delivery's groups (a body that needs full access only
+ * full access), and never for a delivery that names the Ready Score while it
  * is hidden (`scoreHidden`, read in the gate).
  */
 export function deliveryView(
   d: WebhookDelivery,
   show: { bodies: boolean; scoreHidden: boolean; access?: GroupAccess | null },
 ) {
-  const covered =
-    show.access === undefined ||
-    (show.access !== null && d.groups.every((g) => allowsGroup(show.access!, g)));
+  const covered = show.access === undefined || accessCoversGroups(show.access, d.groups);
   const withBody = show.bodies && covered && !(d.holdsScore && show.scoreHidden);
   let body: unknown = null;
   if (withBody && d.body !== null) {
@@ -352,7 +363,7 @@ export function deliveryView(
     status: d.status,
     attempts: d.attempts,
     holdsRecords: d.holdsRecords,
-    groups: [...d.groups],
+    groups: d.groups === null ? null : [...d.groups],
     createdAt: d.createdAt,
     nextAttemptAt: d.nextAttemptAt,
     lastAttemptAt: d.lastAttemptAt,
@@ -471,6 +482,22 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
       ]);
     } finally {
       clearTimeout(timer);
+    }
+  };
+
+  /**
+   * What a caller may see of logged bodies: its scopes intersected with what
+   * the user shares now, so a body that needs full access shows only with
+   * `data:read` while everything is shared. `null` (nothing) when the
+   * caller holds no data scope or the manifest cannot be read in time.
+   */
+  const viewAccess = async (p: P, owner: WebhookOwner): Promise<GroupAccess | null> => {
+    const granted = accessOfScopes(p.scopes);
+    if (granted === null) return null;
+    try {
+      return intersectAccess(granted, accessOfManifest(await owner.engine.sharing()));
+    } catch {
+      return null;
     }
   };
 
@@ -647,7 +674,7 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
           bodies && page.deliveries.some((d) => d.holdsScore)
             ? await owner.engine.scoreHidden()
             : false;
-        const access = accessOfScopes(principal.scopes);
+        const access = bodies ? await viewAccess(principal, owner) : null;
         return {
           data: page.deliveries.map((d) => deliveryView(d, { bodies, scoreHidden, access })),
           nextCursor: page.next ? encodePosition(page.next) : null,
@@ -659,18 +686,20 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
     'post /v1/webhooks/:id/deliveries/:deliveryId/retry': async ({ c, principal, owner }) => {
       const id = c.req.param('id')!;
       const deliveryId = c.req.param('deliveryId')!;
-      await endpointOr404(owner, id);
-      const found = await owner.store.getDelivery(deliveryId);
-      if (!found || found.endpointId !== id) throw notFound('no such delivery');
-      if (found.holdsRecords && !scopesCoverGroups(principal.scopes, found.groups)) {
-        throw insufficient(
-          'retrying a delivery that holds records needs data scopes covering its groups as well',
-        );
-      }
       const view = await owner.engine.exclusive(async () => {
         const endpoint = await endpointOr404(owner, id);
         const d = await owner.store.getDelivery(deliveryId);
-        if (!d) throw notFound('no such delivery');
+        if (!d || d.endpointId !== id) throw notFound('no such delivery');
+        // Decided on the delivery as stored, in the gate, before anything
+        // about its state is told: a `records.changed` body names records by
+        // id even when it holds none, so retrying one needs scopes covering
+        // its groups (one that needs full access: `data:read`). Events
+        // without data need `webhooks:write` alone.
+        if (d.eventType === 'records.changed' && !scopesCoverGroups(principal.scopes, d.groups)) {
+          throw insufficient(
+            'retrying a delivery with data needs data scopes covering its groups as well (data:read when they are null)',
+          );
+        }
         // Checked in the gate: a fence raised after this read waits for this
         // section (`drainUser`), and the purge then cancels what it queued.
         if (await owner.engine.sharingFenced()) {
@@ -707,7 +736,7 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
         return deliveryView(after, {
           bodies,
           scoreHidden: false,
-          access: accessOfScopes(principal.scopes),
+          access: bodies ? await viewAccess(principal, owner) : null,
         });
       });
       return c.json({ data: view }, 202, NO_STORE);

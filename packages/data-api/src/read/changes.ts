@@ -1,8 +1,6 @@
 import {
-  allowsGroup,
   COLLECTIONS,
   FULL_ACCESS,
-  groupsInCollection,
   isCollection,
   type Collection,
   type GroupAccess,
@@ -22,6 +20,7 @@ import {
   jx,
   marks,
   numberOf,
+  type Frag,
   type SqlClient,
   type SqlStatement,
   type SqlValue,
@@ -92,9 +91,11 @@ export function changesQuery(options: {
   const inCollections = collections ? ` AND +collection IN (${marks(collections.length)})` : '';
   const collectionArgs: SqlValue[] = collections ? [...collections] : [];
   const recordFilter = ` AND (collection NOT IN ('daily_metrics', 'weekly_metrics') OR ${hiddenScoreFilter(jx('metricKey'))})`;
+  // `metric_key`: the key a tombstone kept (see `tombstoneSharing`), for the
+  // webhook dispatcher, which classifies each row itself.
   const recordColumns = withRecords
-    ? "collection, id, change_seq, updated_at, 'upsert' AS op, payload_version, payload"
-    : "collection, id, change_seq, updated_at, 'upsert' AS op, NULL AS payload_version, NULL AS payload";
+    ? "collection, id, change_seq, updated_at, 'upsert' AS op, payload_version, payload, NULL AS metric_key"
+    : "collection, id, change_seq, updated_at, 'upsert' AS op, NULL AS payload_version, NULL AS payload, NULL AS metric_key";
   // Each arm walks its own index in order and stops after a page, so the outer
   // sort sees at most 2 × limit rows whatever the planner does with the union.
   const tombstoneFilter = ` AND ${hiddenScoreIdFilter()}`;
@@ -108,9 +109,9 @@ export function changesQuery(options: {
       `${sharedRecord ? ` AND ${sharedRecord.sql}` : ''} ORDER BY change_seq LIMIT ?) ` +
       'UNION ALL ' +
       "SELECT * FROM (SELECT collection, id, change_seq, deleted_at AS updated_at, 'delete' AS op, " +
-      'NULL AS payload_version, NULL AS payload FROM record_tombstones ' +
+      'NULL AS payload_version, NULL AS payload, metric_key FROM record_tombstones ' +
       `WHERE change_seq > ?${inCollections}${tombstoneFilter}` +
-      `${sharedTombstone ? ` AND ${sharedTombstone}` : ''} ORDER BY change_seq LIMIT ?)` +
+      `${sharedTombstone ? ` AND ${sharedTombstone.sql}` : ''} ORDER BY change_seq LIMIT ?)` +
       ') ORDER BY change_seq LIMIT ?',
     args: [
       after,
@@ -119,33 +120,35 @@ export function changesQuery(options: {
       limit,
       after,
       ...collectionArgs,
+      ...(sharedTombstone?.args ?? []),
       limit,
       limit,
     ],
   };
 }
 
-const METRIC_COLLECTIONS: readonly Collection[] = ['daily_metrics', 'weekly_metrics'];
-
 /**
- * The sharing rule over deletions, which carry no payload: the id decides
- * (`stress_level:2026-12-01` names its metric key), like `hiddenScoreIdFilter`.
+ * The sharing rule over deletions, which carry no payload: the metric key the
+ * delete trigger kept on the tombstone decides (change feed version 2), like
+ * the payload decides for a record, so a deletion reaches exactly the readers
+ * its record reached, whatever its id looks like.
  *
- * Integer ids of the metric collections (rows of the deprecated old app) name
- * no key. They are emitted to every reader that may see some metric group:
- * the id is an opaque row number that says nothing about the record, and
- * withholding it would leave a deleted row the reader did receive (its upsert
- * named a key it may see) behind in its copy forever.
+ * A tombstone written before version 2 has no stored key: its id decides
+ * (`stress_level:2026-12-01` names its key, like `hiddenScoreIdFilter`), and
+ * one whose id names no key (the old app's integer ids) is emitted only to
+ * full access. That loses nothing: such a tombstone was written before the
+ * store's upgrade, and every reader limited by sharing came later (scoped
+ * credentials and sharing policies need the version that upgrades the store
+ * before it serves them), so none of them held the deleted row. A reader
+ * started at the upgrade or later never saw it, and one whose access changed
+ * since had its cursor expired (`CursorState.access`).
  */
-function tombstoneSharing(access: GroupAccess): string | null {
-  const condition = rowCondition(access, { collection: '+collection', payload: 'NULL' });
-  if (!condition) return null;
-  const metricGroups = METRIC_COLLECTIONS.flatMap((c) => groupsInCollection(c));
-  if (!metricGroups.some((g) => allowsGroup(access, g))) return condition.sql;
-  return (
-    `(${condition.sql} OR (typeof(id) = 'integer' AND ` +
-    `+collection IN (${METRIC_COLLECTIONS.map((c) => `'${c}'`).join(', ')})))`
-  );
+function tombstoneSharing(access: GroupAccess): Frag | undefined {
+  return rowCondition(access, {
+    collection: '+collection',
+    payload: 'NULL',
+    metricKey: 'metric_key',
+  });
 }
 
 /**

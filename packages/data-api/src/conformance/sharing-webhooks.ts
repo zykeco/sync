@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 
-import type { RecordWrite, SharingManifest } from '@zykeco/sync-protocol';
+import {
+  OPTIONAL_SHARING_GROUPS,
+  type RecordWrite,
+  type SharingManifest,
+} from '@zykeco/sync-protocol';
 
 import type { Scope } from '../scopes.js';
 import type { ConformanceHarness, ConformanceTestApi } from './index.js';
@@ -35,6 +39,9 @@ const DAY = 24 * 3_600_000;
 
 const FULL: Scope[] = ['data:read', 'webhooks:read', 'webhooks:write'];
 
+/** Every group scope, and no `data:read`. */
+const ALL_GROUP_SCOPES: Scope[] = OPTIONAL_SHARING_GROUPS.map((g) => `data:read:${g}` as Scope);
+
 const custom = (...groups: string[]): SharingManifest =>
   ({ v: 1, mode: 'custom', groups }) as SharingManifest;
 
@@ -68,7 +75,7 @@ interface LoggedDelivery {
   eventType: string;
   status: string;
   holdsRecords: boolean;
-  groups: string[];
+  groups: string[] | null;
   body: unknown;
   responseExcerpt: unknown;
 }
@@ -245,6 +252,56 @@ export function runSharingWebhookConformance(
             'insufficient_scope',
           );
         }
+      }),
+    );
+
+    it(
+      'keeps a body that needs full access from group scopes, even all of them, and from any custom manifest',
+      withHarness(async (h) => {
+        const w = h.webhooks!;
+        const id = (await endpoint(h, {
+          url: 'https://a.example/hook',
+          collections: ['daily_metrics'],
+          includeRecords: true,
+        }))!;
+        w.respondWith(500);
+        // A metric key of no group: only full access reads it.
+        await h.push('daily_metrics', [metric('no_such_metric', '2026-12-01', 1)]);
+        await w.tick();
+        const [logged] = await log(h, id, FULL);
+        assert.equal(logged!.groups, null);
+        assert.notEqual(logged!.body, null);
+        const retryPath = `/v1/webhooks/${id}/deliveries/${logged!.id}/retry`;
+
+        const groupReader: Scope[] = [...ALL_GROUP_SCOPES, 'webhooks:read'];
+        if (await h.token(groupReader)) {
+          const [hidden] = await log(h, id, groupReader);
+          assert.equal(hidden!.groups, null);
+          assert.equal(hidden!.body, null);
+          assert.equal(hidden!.responseExcerpt, null);
+        }
+        const groupWriter: Scope[] = [...ALL_GROUP_SCOPES, 'webhooks:write'];
+        if (await h.token(groupWriter)) {
+          await expectError(
+            await call(h, 'POST', retryPath, groupWriter),
+            403,
+            'insufficient_scope',
+          );
+        }
+
+        // Every group known today, shared one by one, is not everything.
+        await h.setSharing(custom(...OPTIONAL_SHARING_GROUPS));
+        const purged = (await log(h, id, FULL)).find((d) => d.id === logged!.id);
+        assert.equal(purged!.body, null);
+        assert.equal(purged!.responseExcerpt, null);
+        await expectError(await call(h, 'POST', retryPath, FULL), 410, 'delivery_expired');
+        w.respondWith(200);
+        w.advance(DAY);
+        await w.tick();
+        await w.tick();
+        // Only the attempt before the narrowing ever carried it.
+        const carried = events(h).filter((r) => r.body.includes('no_such_metric'));
+        assert.equal(carried.length, 1);
       }),
     );
 

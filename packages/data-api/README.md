@@ -35,8 +35,10 @@ app.route(
 ```
 
 The store is any object with a libsql-style `batch(statements, 'read')`. It needs the `records` table
-with the change feed installed (`CHANGE_FEED_MIGRATION` from `@zykeco/server-core`) and the read
-indexes of the typed lists (`DATA_API_INDEXES`, idempotent `CREATE INDEX IF NOT EXISTS` statements):
+with the change feed installed (`CHANGE_FEED_MIGRATION` from `@zykeco/server-core`; a store of feed
+version 1 upgraded with `CHANGE_FEED_UPGRADE_V2` before any change feed read or webhook dispatch,
+which read its `metric_key`) and the read indexes of the typed lists (`DATA_API_INDEXES`, idempotent
+`CREATE INDEX IF NOT EXISTS` statements):
 run both in the server's migrations before mounting the routes. Without the indexes every page sorts
 its whole collection.
 
@@ -188,8 +190,10 @@ app.route(
 | `POST /v1/webhooks/{id}/deliveries/{deliveryId}/retry` | `webhooks:write` | `410 delivery_expired` once it can no longer be sent                        |
 
 - **Health data needs `data:read` too**: creating an endpoint with `includeRecords`, changing the URL,
-  collections, events or `includeRecords` of one, or re-enabling it, and retrying a delivery whose
-  body holds records. The check runs on the endpoint as it would be after the change.
+  collections, events or `includeRecords` of one, or re-enabling it. The check runs on the endpoint as
+  it would be after the change. Retrying a `records.changed` delivery (records or only ids) needs
+  data scopes covering its `groups`; `groups: null` (a row of no group) needs `data:read`, and such a
+  body is shown only while the user shares everything.
 - **Without a `management` store** (self-hosted: endpoints come from the environment) create,
   `PATCH`, `DELETE` and rotate answer `405 managed_by_environment`; reads, test and retry work.
 - **A configuration change** (URL, `includeRecords`, collections, events) raises the endpoint's

@@ -1,5 +1,6 @@
-import { accessOfManifest, allowsGroup } from '@zykeco/sync-protocol';
+import { accessOfManifest } from '@zykeco/sync-protocol';
 
+import { accessCoversGroups } from './endpoints.js';
 import { endpointWants } from './events.js';
 import type {
   AttemptRecord,
@@ -136,8 +137,8 @@ export function createMemoryWebhookStore() {
           d.lastError = 'cancelled: sharing_changed';
           d.body = null;
         }
-        const withheld =
-          d.eventType === 'records.changed' && d.groups.some((g) => !allowsGroup(access, g));
+        // A body that needs full access (`groups: null`) goes with any `custom` manifest.
+        const withheld = d.eventType === 'records.changed' && !accessCoversGroups(access, d.groups);
         if (d.holdsRecords || withheld) d.body = null;
         d.responseExcerpt = null;
       }

@@ -225,15 +225,30 @@ export function scopesCoverEndpoint(
 }
 
 /**
+ * Whether `access` lets a reader see a delivery body built for `groups`
+ * (`WebhookDelivery.groups`): every one of them, or for `null` (a body that
+ * needs full access) everything. A `null` access (no data scope) sees none.
+ */
+export function accessCoversGroups(
+  access: GroupAccess | null,
+  groups: readonly SharingGroup[] | null,
+): boolean {
+  if (access === null) return false;
+  if (groups === null) return access.all;
+  return groups.every((g) => allowsGroup(access, g));
+}
+
+/**
  * Whether `scopes` may see a delivery body built for `groups`: they hold a
- * data scope at all and allow every one of those groups.
+ * data scope at all and allow every one of those groups; a body that needs
+ * full access (`null`) only with `data:read`, never with group scopes, even
+ * all of them.
  */
 export function scopesCoverGroups(
   scopes: readonly Scope[],
-  groups: readonly SharingGroup[],
+  groups: readonly SharingGroup[] | null,
 ): boolean {
-  const access = accessOfScopes(scopes);
-  return access !== null && groups.every((g) => allowsGroup(access, g));
+  return accessCoversGroups(accessOfScopes(scopes), groups);
 }
 
 /** The endpoint after `POST /v1/webhooks/{id}/rotate-secret`: the old secret stays valid for a day. */

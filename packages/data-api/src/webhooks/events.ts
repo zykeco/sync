@@ -81,27 +81,39 @@ function namesScore(row: SqlRow): boolean {
   );
 }
 
-/** The group a change row belongs to (its payload when read, else its id), or `null` for none. */
+/**
+ * The group a change row belongs to, or `null` for none: an upsert's payload
+ * when read, else its id; a deletion's metric key as its tombstone kept it
+ * (`metric_key`, `''` when the row named none), else, for a tombstone written
+ * before the change feed kept keys, its id (see `tombstoneSharing` of the
+ * change feed: such a deletion of an integer id reaches only full access).
+ */
 function rowGroup(row: SqlRow): SharingGroup | null {
-  return groupOfRecord(String(row.collection), idOf(row.id), parseJsonColumn(row.payload));
+  const collection = String(row.collection);
+  const id = idOf(row.id);
+  if (row.op === 'delete' && typeof row.metric_key === 'string') {
+    return groupOfRecord(collection, id, { metricKey: row.metric_key });
+  }
+  return groupOfRecord(collection, id, parseJsonColumn(row.payload));
 }
 
 /**
  * The groups a chunk of one collection may show: the groups of its rows (by
- * payload or id) and, for a body with records, the embedded groups `access`
- * kept. Every group when a row names none: an unknown metric key is shown
- * only to full access, and every narrowing must purge it.
+ * payload, kept key or id) and, for a body with records, the embedded groups
+ * `access` kept. `null` when a row names none (an unknown metric key, an
+ * integer id without a key): such a row is shown only to full access, so the
+ * whole body needs it, not merely every group known today.
  */
 function chunkGroups(
   collection: string,
   rows: readonly SqlRow[],
   withRecords: boolean,
   access: GroupAccess,
-): SharingGroup[] {
+): SharingGroup[] | null {
   const set = new Set<SharingGroup>();
   for (const row of rows) {
     const group = rowGroup(row);
-    if (group === null) return [...SHARING_GROUPS];
+    if (group === null) return null;
     set.add(group);
   }
   if (withRecords) {

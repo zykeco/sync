@@ -124,24 +124,35 @@ export interface NewDelivery {
   /** The unsigned JSON body; signed anew at every attempt. */
   body: string;
   /**
-   * Whether the body holds records (health data): shown and retried only with
-   * data scopes covering {@link groups}.
+   * Whether the body holds records (health data), not only ids. Says nothing
+   * about access: what a caller needs to see or retry a delivery follows
+   * from {@link groups}.
    */
   holdsRecords: boolean;
   /**
-   * The data groups the body may contain, in `SHARING_GROUPS` order: the
-   * groups of its records and of the ids it names, and the embedded groups
-   * its records were built with; every group when an id names none (an
-   * unknown metric key). Empty for events without data (`data.wiped`,
-   * `data.resync_required`, `webhook.test`). The delivery log shows the body
-   * and the response excerpt only to a caller whose scopes cover them, and a
-   * sharing purge deletes a body that names a group no longer shared.
-   * A server with delivery rows from before this field reads them as every
-   * group for `records.changed` and as none for every other event type
-   * (those carry no data). Only `records.changed` deliveries are purged or
-   * refused by their groups.
+   * What the body may contain, ids included:
+   *
+   * - groups, in `SHARING_GROUPS` order: the groups of its records and of
+   *   the ids it names, and the embedded groups its records were built with;
+   * - `null`: the body needs **full access**, because a row in it names no
+   *   group (an unknown metric key, an integer id without a key). Only a
+   *   caller with `data:read` sees or retries it, it is sent only while the
+   *   user shares everything (`mode: 'all'`; a `custom` manifest never passes,
+   *   even one listing every group known today), and a narrowing to any
+   *   `custom` manifest purges its body;
+   * - empty: an event without data (`data.wiped`, `data.resync_required`,
+   *   `webhook.test`).
+   *
+   * The delivery log shows the body and the response excerpt only to a caller
+   * whose scopes cover them, a manual retry of a delivery with data (not
+   * empty) needs scopes covering them, and a sharing purge deletes a body
+   * that names a group no longer shared. A server with delivery rows from
+   * before this field reads them as `null` for `records.changed` (any row may
+   * be in them) and as empty for every other event type (those carry no
+   * data). Only `records.changed` deliveries are purged or refused by their
+   * groups.
    */
-  groups: readonly SharingGroup[];
+  groups: readonly SharingGroup[] | null;
   /**
    * Whether the body names or holds a Ready Score record (built while the
    * score was shown). Such a delivery is cancelled, never sent, once the

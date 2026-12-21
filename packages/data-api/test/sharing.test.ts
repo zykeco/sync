@@ -21,6 +21,7 @@ import {
   mcpQueryCollections,
   mcpToolVisible,
   readAccessOf,
+  readChanges,
   renderSharingInstructions,
 } from '../src/index.js';
 import { TEN_TIMES_DAILY_METRICS } from '../src/read/app-scale.js';
@@ -291,6 +292,57 @@ describe('createMcpReader with an access', () => {
         (await heart.listDailyMetrics({ metricKey: 'body_load_score' })).result.rows,
         [],
       );
+    } finally {
+      s.close();
+    }
+  });
+});
+
+describe('the change feed and deletions under sharing', () => {
+  const feedOf = async (s: TestStore, access = FULL_ACCESS) =>
+    (await readChanges(s.client, { limit: 100 }, access)).data
+      .filter((c) => c.op === 'delete')
+      .map((c) => c.id);
+
+  it("tells a scoped reader the deletions of its groups' rows by the key their tombstone kept", async () => {
+    const s = await createTestStore();
+    try {
+      // Rows of the deprecated old app: an integer id, the key only in the payload.
+      await pushRecords(s.client, 'daily_metrics', [
+        rec(5, { isoDate: '2026-12-01', metricKey: 'stress_level', value: 3 }),
+        rec(6, { isoDate: '2026-12-01', metricKey: 'rhr', value: 50 }),
+        rec(7, { isoDate: '2026-12-01', metricKey: 'no_such_metric', value: 1 }),
+      ]);
+      await s.client.execute("DELETE FROM records WHERE collection = 'daily_metrics'");
+      assert.deepEqual(await feedOf(s, accessOfGroups(['stress'])), [5]);
+      assert.deepEqual(await feedOf(s, accessOfGroups(['heart'])), [6]);
+      // Every group known today is not full access: a row of no group stays with it.
+      assert.deepEqual(await feedOf(s, accessOfManifest(custom(...SHARING_GROUPS))), [5, 6]);
+      assert.deepEqual(await feedOf(s), [5, 6, 7]);
+    } finally {
+      s.close();
+    }
+  });
+
+  it('never tells a scoped reader a deletion whose group a tombstone from before the key cannot name', async () => {
+    const s = await createTestStore();
+    try {
+      // Tombstones written before the change feed kept keys (version 1).
+      await s.client.batch(
+        [
+          { sql: "UPDATE store_meta SET value = 2 WHERE key = 'change_seq'", args: [] },
+          {
+            sql:
+              'INSERT INTO record_tombstones (collection, id, change_seq, deleted_at, metric_key) ' +
+              "VALUES ('daily_metrics', 5, 1, 0, NULL), ('daily_metrics', 'stress_level:2026-12-01', 2, 0, NULL)",
+            args: [],
+          },
+        ],
+        'write',
+      );
+      assert.deepEqual(await feedOf(s, accessOfGroups(['stress'])), ['stress_level:2026-12-01']);
+      assert.deepEqual(await feedOf(s, accessOfGroups(['heart'])), []);
+      assert.deepEqual(await feedOf(s), [5, 'stress_level:2026-12-01']);
     } finally {
       s.close();
     }
