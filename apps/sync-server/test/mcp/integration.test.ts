@@ -152,7 +152,7 @@ async function seed(ctx: TestContext): Promise<void> {
       measuredAtUtc: Date.UTC(2024, 4, 19, 10, 0, 0),
       value: 97,
       source: 'automatic',
-      deviceId: 'band',
+      deviceId: '0851550',
       updatedAt: 1,
     }),
   );
@@ -726,6 +726,15 @@ describe('MCP HTTP integration', () => {
     assert.equal(rows[0]!.value, 97);
     assert.equal(rows[0]!.measuredAtTz, '2024-05-19T12:00:00+02:00');
     assert.deepEqual(await list({ source: 'on_demand' }), []);
+    assert.equal((await list({ deviceId: '0851550' })).length, 1);
+  });
+
+  it('list_spo2_readings refuses a numeric deviceId instead of finding nothing', async () => {
+    const { body } = await callMcp(ctx.url, token, 'tools/call', {
+      name: 'list_spo2_readings',
+      arguments: { deviceId: 851550 },
+    });
+    assert.ok(body.error ?? toolResult(body).isError);
   });
 
   it('list_sleep_sessions decorates timezone + duration fields', async () => {

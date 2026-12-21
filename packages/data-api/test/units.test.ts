@@ -186,6 +186,9 @@ describe('metric keys and value types', () => {
     assert.equal(inferValueType('sleep_optimum_s'), 'seconds');
     // Old-app and new-app rows share one stored scale, so both spellings read the same.
     assert.equal(inferValueType('load_score'), 'score');
+    for (const key of ['spo2', 'spo2_low', 'spo2_day_avg', 'spo2_day_min', 'spo2_day_max']) {
+      assert.equal(inferValueType(key), 'percent');
+    }
     assert.equal(inferValueType('body_load_score'), 'score');
     assert.equal(inferValueType('constructor'), 'unknown');
   });

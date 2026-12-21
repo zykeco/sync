@@ -1,6 +1,11 @@
 import { Type, type TSchema } from '@sinclair/typebox';
 import { collectionGroup } from '@zykeco/server-core';
-import { SHARE_EVERYTHING, type SharingGroup, type SharingManifest } from '@zykeco/sync-protocol';
+import {
+  SHARE_EVERYTHING,
+  SPO2_READING_SOURCES,
+  type SharingGroup,
+  type SharingManifest,
+} from '@zykeco/sync-protocol';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 
 import { ApiError, badRequest, notFound } from '../errors.js';
@@ -277,7 +282,7 @@ const RESOURCE_DOCS = new Map<string, ResourceDocs>([
         {
           name: 'source',
           kind: 'string',
-          enum: ['automatic', 'on_demand'],
+          enum: SPO2_READING_SOURCES,
           description: 'Only automatic readings, or only those the user started',
         },
       ],

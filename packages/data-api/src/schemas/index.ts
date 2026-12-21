@@ -439,7 +439,7 @@ export const Spo2Reading = Open(
           '`automatic` (the band measured on its own, day or night) or `on_demand` (the user started it)',
       }),
     ),
-    deviceId: Opt(Type.Union([Type.String(), Type.Number()])),
+    deviceId: Opt(Type.String({ description: 'Serial of the band, as text' })),
   },
   'A single SpO₂ reading',
 );

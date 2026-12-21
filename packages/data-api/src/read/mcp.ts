@@ -10,6 +10,7 @@ import {
   type LogDefinitionRead,
   type SharingGroup,
   type SharingManifest,
+  type Spo2ReadingSource,
   type UserPreferences,
 } from '@zykeco/sync-protocol';
 import { collectionGroup } from '@zykeco/server-core';
@@ -146,8 +147,9 @@ export interface McpSpo2Args {
   fromUtcMs?: number | undefined;
   /** Latest `measuredAtUtc` (UTC ms, inclusive). */
   toUtcMs?: number | undefined;
-  deviceId?: number | string | undefined;
-  source?: 'automatic' | 'on_demand' | undefined;
+  /** Text as stored: a serial can start with a zero. */
+  deviceId?: string | undefined;
+  source?: Spo2ReadingSource | undefined;
   limit?: number | undefined;
 }
 

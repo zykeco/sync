@@ -420,7 +420,7 @@ describe('createMcpReader', () => {
       await put(s, 'spo2_readings', [
         rec(`a:${h(1)}`, { measuredAtUtc: h(1), value: 97, source: 'automatic', deviceId: 'a' }),
         rec(`a:${h(2)}`, { measuredAtUtc: h(2), value: 95, source: 'automatic', deviceId: 'a' }),
-        rec('manual', { measuredAtUtc: h(3), value: 98, source: 'on_demand', deviceId: 'b' }),
+        rec('manual', { measuredAtUtc: h(3), value: 98, source: 'on_demand', deviceId: '0851550' }),
       ]);
       const reader = createMcpReader(s.client);
       const list = async (args: Parameters<typeof reader.listSpo2Readings>[0]) =>
@@ -436,6 +436,7 @@ describe('createMcpReader', () => {
       assert.deepEqual(await valuesOf({ fromUtcMs: h(1), toUtcMs: h(2) }), [95, 97]);
       assert.deepEqual(await valuesOf({ source: 'on_demand' }), [98]);
       assert.deepEqual(await valuesOf({ deviceId: 'a', limit: 1 }), [95]);
+      assert.deepEqual(await valuesOf({ deviceId: '0851550' }), [98]);
     } finally {
       s.close();
     }

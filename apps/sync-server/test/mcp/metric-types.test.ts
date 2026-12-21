@@ -41,6 +41,12 @@ describe('inferValueType', () => {
     assert.equal(inferValueType('sleep_efficiency'), 'ratio');
   });
 
+  it('reads every SpO2 key as percent, `_min` included', () => {
+    for (const key of ['spo2', 'spo2_low', 'spo2_day_avg', 'spo2_day_min', 'spo2_day_max']) {
+      assert.equal(inferValueType(key), 'percent');
+    }
+  });
+
   it('returns unknown for unrecognized keys', () => {
     assert.equal(inferValueType('foo_bar'), 'unknown');
     assert.equal(inferValueType('anything_else'), 'unknown');
