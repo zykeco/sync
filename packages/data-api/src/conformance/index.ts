@@ -1208,10 +1208,9 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
         };
         const start = await scopedFeed(null);
         const fullStart = await feed(s, null);
-        await s.h.remove('daily_metrics', [
-          'stress_level:2026-12-01',
-          'sleep_optimum_s:2026-12-01',
-        ]);
+        // One id per call: a server may delete the ids of one request in any order.
+        await s.h.remove('daily_metrics', ['stress_level:2026-12-01']);
+        await s.h.remove('daily_metrics', ['sleep_optimum_s:2026-12-01']);
         await s.h.remove('daily_stress_burden', ['d1']);
         await s.h.remove('sleep_sessions', ['n1']);
 
