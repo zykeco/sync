@@ -323,6 +323,8 @@ export const SHARING_RULES: SharingRules = {
     },
     prefixes: [
       ['load_', 'scores'],
+      // The old app's and early new-app rows of the Load parts (`body_load_score`).
+      ['body_load_', 'scores'],
       ['sleep_', 'sleep'],
       ['stress_', 'stress'],
       ['hr_zone_', 'activity'],

@@ -91,6 +91,7 @@ describe('rules', () => {
     assert.equal(metricKeyGroup('ready_score'), 'scores');
     assert.equal(metricKeyGroup('ready_score_7d'), 'scores');
     assert.equal(metricKeyGroup('load_ratio'), 'scores');
+    assert.equal(metricKeyGroup('body_load_score_7d'), 'scores');
     assert.equal(metricKeyGroup('sleep_score_30d'), 'scores');
     assert.equal(metricKeyGroup('sleep_stress'), 'stress');
     assert.equal(metricKeyGroup('sleep_deficit_s_90d'), 'sleep');
