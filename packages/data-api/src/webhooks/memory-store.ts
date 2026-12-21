@@ -1,3 +1,6 @@
+import { accessOfManifest } from '@zykeco/sync-protocol';
+
+import { accessCoversGroups } from './endpoints.js';
 import { endpointWants } from './events.js';
 import type {
   AttemptRecord,
@@ -113,6 +116,37 @@ export function createMemoryWebhookStore() {
       }
       for (const id of cursors.keys()) cursors.set(id, clone(WIPE_RESET_CURSOR));
       for (const d of wiped) {
+        if (!deliveries.has(d.id)) deliveries.set(d.id, toDelivery(clone(d)));
+      }
+    },
+    async purgeForSharing({ manifest, deliveries: queued }) {
+      const access = accessOfManifest(manifest);
+      const rewind = new Map<string, number>();
+      for (const d of deliveries.values()) {
+        if (d.status === 'pending' && d.eventType === 'records.changed') {
+          const cursor = cursors.get(d.endpointId);
+          if (d.cursorFrom !== null && cursor && d.epoch === cursor.epoch) {
+            const lowest = rewind.get(d.endpointId);
+            rewind.set(
+              d.endpointId,
+              lowest === undefined ? d.cursorFrom : Math.min(lowest, d.cursorFrom),
+            );
+          }
+          d.status = 'cancelled';
+          d.nextAttemptAt = null;
+          d.lastError = 'cancelled: sharing_changed';
+          d.body = null;
+        }
+        // A body that needs full access (`groups: null`) goes with any `custom` manifest.
+        const withheld = d.eventType === 'records.changed' && !accessCoversGroups(access, d.groups);
+        if (d.holdsRecords || withheld) d.body = null;
+        d.responseExcerpt = null;
+      }
+      for (const [endpointId, to] of rewind) {
+        const cursor = cursors.get(endpointId);
+        if (cursor && to < cursor.seq) cursor.seq = to;
+      }
+      for (const d of queued) {
         if (!deliveries.has(d.id)) deliveries.set(d.id, toDelivery(clone(d)));
       }
     },

@@ -1,20 +1,28 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 
-import { DATA_API_INDEXES } from '@zykeco/data-api';
+import { DATA_API_INDEXES, type Scope } from '@zykeco/data-api';
 import { Hono } from 'hono';
 
 import { createRestAuthorize } from '../../src/rest/authorize.js';
 import { obtainToken, startTestApp, type TestContext } from '../helpers.js';
 
-const KEY = { name: 'grafana', secret: 'a'.repeat(32) };
-const OTHER_KEY = { name: 'backup-check', secret: 'b'.repeat(40) };
+const FULL: Scope[] = ['data:read'];
+const KEY = { name: 'grafana', secret: 'a'.repeat(32), scopes: FULL };
+const OTHER_KEY = { name: 'backup-check', secret: 'b'.repeat(40), scopes: FULL };
 
 const get = (ctx: TestContext, path: string, token?: string) =>
   fetch(`${ctx.url}${path}`, token ? { headers: { authorization: `Bearer ${token}` } } : {});
 
 async function body(res: Response): Promise<Record<string, unknown>> {
   return (await res.json()) as Record<string, unknown>;
+}
+
+/** A `/v1/whoami` answer without its `sharing` summary (checked by the sharing tests). */
+async function who(res: Response): Promise<Record<string, unknown>> {
+  const { sharing, ...rest } = await body(res);
+  assert.equal((sharing as { mode?: unknown } | undefined)?.mode, 'all');
+  return rest;
 }
 
 describe('REST data API: credentials', () => {
@@ -30,20 +38,20 @@ describe('REST data API: credentials', () => {
   it('gives the write secret only data:read (no webhooks here) and no key id', async () => {
     const res = await get(ctx, '/v1/whoami', ctx.env.writeSecret);
     assert.equal(res.status, 200);
-    assert.deepEqual(await body(res), { server: 'self-hosted', scopes: ['data:read'] });
+    assert.deepEqual(await who(res), { server: 'self-hosted', scopes: ['data:read'] });
   });
 
   it('gives the read secret data:read', async () => {
     const res = await get(ctx, '/v1/whoami', ctx.env.readSecret);
     assert.equal(res.status, 200);
-    assert.deepEqual(await body(res), { server: 'self-hosted', scopes: ['data:read'] });
+    assert.deepEqual(await who(res), { server: 'self-hosted', scopes: ['data:read'] });
   });
 
   it('gives each API key data:read and its name as the key id', async () => {
     for (const key of [KEY, OTHER_KEY]) {
       const res = await get(ctx, '/v1/whoami', key.secret);
       assert.equal(res.status, 200);
-      assert.deepEqual(await body(res), {
+      assert.deepEqual(await who(res), {
         server: 'self-hosted',
         scopes: ['data:read'],
         keyId: key.name,
@@ -125,7 +133,7 @@ describe('REST data API: credentials', () => {
       assert.equal((await rest(header)).status, 401, header);
     }
     // On REST the write secret is not an API key: it holds data:read and no key id.
-    assert.deepEqual(await body(await rest(`Bearer ${W}`)), {
+    assert.deepEqual(await who(await rest(`Bearer ${W}`)), {
       server: 'self-hosted',
       scopes: ['data:read'],
     });

@@ -1,5 +1,12 @@
 import { timingSafeEqual } from 'node:crypto';
 
+import { accessOfScopes, type Scope } from '@zykeco/data-api';
+import {
+  accessOfGroups,
+  accessOfManifest,
+  FULL_ACCESS,
+  intersectAccess,
+} from '@zykeco/sync-protocol';
 import { Hono } from 'hono';
 
 import type { Env, McpEnv } from '../env.js';
@@ -11,10 +18,12 @@ import {
   grantRefreshToken,
   verifyToken,
 } from '../mcp/oauth.js';
-import { createPreferencesResolver } from '../mcp/preferences.js';
+import { createPreferencesResolver, type PreferencesResolver } from '../mcp/preferences.js';
+import { approvedScopes, consentGroups, MCP_SCOPES_SUPPORTED } from '../mcp/scopes.js';
 import { createMcpServer, type McpServer } from '../mcp/server.js';
 import { buildTools } from '../mcp/tools.js';
 import type { Db } from '../db/client.js';
+import { readSharingPolicyOf } from '../sharing/policy.js';
 
 export interface McpDeps {
   db: Db;
@@ -66,6 +75,7 @@ function authMetadata(issuer: string, refreshEnabled: boolean): Record<string, u
     response_types_supported: ['code'],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
+    scopes_supported: [...MCP_SCOPES_SUPPORTED],
   };
 }
 
@@ -74,7 +84,28 @@ function resourceMetadata(issuer: string): Record<string, unknown> {
     resource: `${issuer}/mcp`,
     authorization_servers: [issuer],
     bearer_methods_supported: ['header'],
+    scopes_supported: [...MCP_SCOPES_SUPPORTED],
   };
+}
+
+/**
+ * The MCP server of one request: tools, `tools/list` and the `initialize`
+ * instructions under the connection's effective access, the stored sharing
+ * manifest intersected with the token's scopes (null: everything). Built per
+ * request, so a sharing change applies to the next call.
+ */
+export async function mcpServerFor(
+  db: Db,
+  preferences: PreferencesResolver,
+  scopes: readonly Scope[] | null,
+): Promise<McpServer> {
+  const { manifest } = await readSharingPolicyOf(db);
+  // A token's scopes are always data scopes (`parseScopeParam`); should none be
+  // left, the connection reads `basics` only, never everything.
+  const granted = scopes === null ? FULL_ACCESS : (accessOfScopes(scopes) ?? accessOfGroups([]));
+  const access = intersectAccess(accessOfManifest(manifest), granted);
+  const sharing = { manifest, access };
+  return createMcpServer(buildTools(db, sharing), { preferences, sharing });
 }
 
 /**
@@ -85,7 +116,6 @@ function resourceMetadata(issuer: string): Record<string, unknown> {
 export function mcpRoutes(deps: McpDeps): McpAppRoutes {
   const { db, env, mcp } = deps;
   const preferences = createPreferencesResolver(db);
-  const server: McpServer = createMcpServer(buildTools(db), { preferences });
   const store = deps.authStore ?? createAuthStore();
   store.bootstrap(mcp.clientId);
 
@@ -154,7 +184,7 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
 
   // --- Authorization endpoint (auth code + PKCE) ---------------------------
 
-  app.get('/authorize', (c) => {
+  app.get('/authorize', async (c) => {
     const q = c.req.query();
     const v = validateAuthorizeParams(q, store);
     if (v.kind === 'fatal') return c.text(`authorization error: ${v.message}`, 400);
@@ -178,13 +208,19 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
         codeChallengeMethod: 'S256',
         scope: q.scope ?? '',
         error: null,
+        groups: consentGroups((await readSharingPolicyOf(db)).manifest, q.scope ?? ''),
       }),
     );
   });
 
   app.post('/authorize', async (c) => {
-    const form = await c.req.parseBody();
+    const form = await c.req.parseBody({ all: true });
     const params: Record<string, string> = { response_type: 'code' };
+    // One `groups` field per checked box.
+    const rawGroups = form.groups;
+    const checked = (Array.isArray(rawGroups) ? rawGroups : [rawGroups]).filter(
+      (g): g is string => typeof g === 'string',
+    );
     for (const k of [
       'client_id',
       'redirect_uri',
@@ -211,31 +247,40 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
       );
     }
 
+    // Read now, not when the page was rendered: only groups shared at this moment count.
+    const { manifest } = await readSharingPolicyOf(db);
+    const rerender = (error: string, keepChecks: boolean) =>
+      renderConsent({
+        clientId: v.client.clientId,
+        clientName: v.client.clientName,
+        redirectUri: params.redirect_uri!,
+        state: params.state ?? '',
+        codeChallenge: params.code_challenge!,
+        codeChallengeMethod: 'S256',
+        scope: params.scope ?? '',
+        error,
+        groups: consentGroups(manifest, params.scope ?? '').map((g) => ({
+          ...g,
+          checked: g.shared && keepChecks && checked.includes(g.id),
+        })),
+      });
+
     const password = params.password ?? '';
     const a = Buffer.from(password);
     const b = Buffer.from(env.readSecret);
     const ok = a.length === b.length && timingSafeEqual(a, b);
-    if (!ok) {
-      return c.html(
-        renderConsent({
-          clientId: v.client.clientId,
-          clientName: v.client.clientName,
-          redirectUri: params.redirect_uri!,
-          state: params.state ?? '',
-          codeChallenge: params.code_challenge!,
-          codeChallengeMethod: 'S256',
-          scope: params.scope ?? '',
-          error: 'Invalid read secret.',
-        }),
-        401,
-      );
-    }
+    if (!ok) return c.html(rerender('Invalid read secret.', true), 401);
 
+    const scopes = approvedScopes(manifest, checked);
+    if (!scopes) return c.html(rerender('Check at least one group.', false), 400);
+
+    // The code carries only what the owner checked, never the client's requested `scope`.
     const code = store.issueCode({
       clientId: v.client.clientId,
       redirectUri: params.redirect_uri!,
       codeChallenge: params.code_challenge!,
       codeChallengeMethod: 'S256',
+      scopes,
     });
     return c.redirect(appendParams(params.redirect_uri!, { code, state: params.state ?? '' }), 302);
   });
@@ -306,6 +351,7 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
         access_token: result.token.accessToken,
         token_type: 'Bearer',
         expires_in: result.token.expiresIn,
+        scope: result.token.scope,
         ...(result.token.refreshToken ? { refresh_token: result.token.refreshToken } : {}),
       });
     }
@@ -332,6 +378,7 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
         access_token: result.token.accessToken,
         token_type: 'Bearer',
         expires_in: result.token.expiresIn,
+        scope: result.token.scope,
         ...(result.token.refreshToken ? { refresh_token: result.token.refreshToken } : {}),
       });
     }
@@ -357,6 +404,7 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
       access_token: result.token.accessToken,
       token_type: 'Bearer',
       expires_in: result.token.expiresIn,
+      scope: result.token.scope,
     });
   });
 
@@ -426,6 +474,7 @@ export function mcpRoutes(deps: McpDeps): McpAppRoutes {
         400,
       );
     }
+    const server = await mcpServerFor(db, preferences, v.scopes);
     const response = await server.handle(body);
     return c.json(response);
   });

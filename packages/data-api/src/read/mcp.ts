@@ -1,12 +1,18 @@
 import {
+  FULL_ACCESS,
   hasUserPreferences,
   isCollection,
   metricBelongsToSnapshot,
   readLogEntry,
   renderPreferenceInstructions,
+  type Collection,
+  type GroupAccess,
   type LogDefinitionRead,
+  type SharingGroup,
+  type SharingManifest,
   type UserPreferences,
 } from '@zykeco/sync-protocol';
+import { collectionGroup } from '@zykeco/server-core';
 
 import {
   and,
@@ -34,6 +40,16 @@ import { hiddenScoreFilter } from './preferences.js';
 import { loadUserPreferences } from './profile.js';
 import { RECORD_COLUMNS, recordOf, type RecordRow } from './records.js';
 import { definitionIndex } from './resources.js';
+import {
+  assertGroupAccessible,
+  collectionCondition,
+  isReadableCollection,
+  projectRecord,
+  summarizeAccess,
+  withheldFields,
+  withheldGroups,
+} from './sharing.js';
+import { ApiError } from '../errors.js';
 import { formatHmsFromSeconds, formatTzIso } from './transforms.js';
 
 /**
@@ -63,6 +79,20 @@ export interface McpReadOptions {
   zoneBeforeHistory?: 'oldest' | 'none' | undefined;
   /** The `valueType` annotation of a metric key (default {@link inferValueType}). */
   valueType?: ((metricKey: string) => unknown) | undefined;
+  /**
+   * The connection's effective sharing access: the user's manifest intersected
+   * with the connection's scopes (default: everything). Every method reads
+   * under it like REST: records of withheld groups are not read, withheld
+   * embedded fields are null, a tool of a withheld group rejects with `403
+   * not_shared`, and results that left something out carry `withheld`. A
+   * server whose access differs per connection builds one reader per request.
+   */
+  access?: GroupAccess | undefined;
+  /**
+   * The user's manifest: when given, `getUserPreferences` answers `sharing`
+   * (what is shared and what this connection may read).
+   */
+  manifest?: SharingManifest | undefined;
 }
 
 export type McpFilterOp = 'eq' | 'gt' | 'gte' | 'lt' | 'lte';
@@ -173,6 +203,13 @@ export interface McpPreferencesView {
   >;
   synced: boolean;
   instructions: string;
+  /** With the reader's `manifest` option: what the user shares and what this connection may read. */
+  sharing?: ReturnType<typeof summarizeAccess>;
+}
+
+/** Set on a result that left records or fields of these groups out. */
+export interface McpWithheld {
+  withheld?: SharingGroup[];
 }
 
 const MCP_READ = Symbol.for('@zykeco/data-api/mcp-read');
@@ -205,23 +242,25 @@ function mcpRead<T>(result: T, ctx: Pick<ReadContext, 'prefs'>): McpRead<T> {
 export interface McpReader {
   /** The user's display preferences (all null when none were synced). */
   preferences(): Promise<UserPreferences>;
-  queryCollection(args: McpQueryArgs): Promise<McpRead<{ rows: McpRow[] }>>;
+  queryCollection(args: McpQueryArgs): Promise<McpRead<{ rows: McpRow[] } & McpWithheld>>;
   listUserTimezones(args: McpTimezoneArgs): Promise<McpRead<{ rows: McpRow[] }>>;
-  getUserProfile(): Promise<McpRead<{ profile: McpRow | null }>>;
+  getUserProfile(): Promise<McpRead<{ profile: McpRow | null } & McpWithheld>>;
   getUserPreferences(): Promise<McpRead<McpPreferencesView>>;
-  listDailyMetrics(args: McpDailyMetricArgs): Promise<McpRead<{ rows: McpRow[] }>>;
-  listWeeklyMetrics(args: McpWeeklyMetricArgs): Promise<McpRead<{ rows: McpRow[] }>>;
+  listDailyMetrics(args: McpDailyMetricArgs): Promise<McpRead<{ rows: McpRow[] } & McpWithheld>>;
+  listWeeklyMetrics(args: McpWeeklyMetricArgs): Promise<McpRead<{ rows: McpRow[] } & McpWithheld>>;
   listDailyStressBurden(args: McpDateRangeArgs): Promise<McpRead<{ rows: McpRow[] }>>;
   listHeartRateMinute(
     args: McpHeartRateArgs,
   ): Promise<McpRead<{ rows: McpRow[]; nextCursor: number | null }>>;
-  listSleepSessions(args: McpDateRangeArgs): Promise<McpRead<{ rows: McpRow[] }>>;
+  listSleepSessions(args: McpDateRangeArgs): Promise<McpRead<{ rows: McpRow[] } & McpWithheld>>;
   listHrZoneHistory(args: McpHrZoneArgs): Promise<McpRead<{ rows: McpRow[] }>>;
-  listActivities(args: McpActivityArgs): Promise<McpRead<{ rows: McpRow[] }>>;
+  listActivities(args: McpActivityArgs): Promise<McpRead<{ rows: McpRow[] } & McpWithheld>>;
   listLogEntries(
     args: McpLogEntryArgs,
   ): Promise<McpRead<{ rows: McpRow[]; definitions: Record<string, McpLogDefinition> }>>;
-  getActivity(args: { id: number | string }): Promise<McpRead<{ activity: McpRow | null }>>;
+  getActivity(args: {
+    id: number | string;
+  }): Promise<McpRead<{ activity: McpRow | null } & McpWithheld>>;
   /** Weekly Assessment snapshots, newest first, each with its metric rows unless left out. */
   listAssessments(args: McpAssessmentArgs): Promise<McpRead<{ rows: McpRow[] }>>;
 }
@@ -260,14 +299,19 @@ interface Query {
   timezones?: boolean;
 }
 
-/** One read transaction: the rows of `query` with the profile, and the zones when asked for. */
+/**
+ * One read transaction: the rows of `query` with the profile, and the zones
+ * when asked for, read and projected under `access`.
+ */
 async function select(
   client: SqlClient,
   query: Query,
+  access: GroupAccess,
 ): Promise<{ rows: RecordRow[]; ctx: ReadContext }> {
   const where = and(
     frag(`collection = ${collectionLiteral(query.collection)}`),
     ...(query.where ?? []),
+    collectionCondition(query.collection, access),
   );
   const columns = query.attachment ? `${RECORD_COLUMNS}, attachment` : RECORD_COLUMNS;
   const order = query.orderBy?.length ? ` ORDER BY ${query.orderBy.join(', ')}` : '';
@@ -279,9 +323,13 @@ async function select(
         args: [...where.args, query.limit],
       },
     ],
-    { timezones: query.timezones ?? false },
+    { timezones: query.timezones ?? false, access },
   );
-  return { ctx, rows: (results[0] ?? []).map(recordOf) };
+  const rows = (results[0] ?? []).flatMap((row) => {
+    const shared = projectRecord(recordOf(row), access);
+    return shared ? [shared] : [];
+  });
+  return { ctx, rows };
 }
 
 const when = (value: unknown, condition: () => Frag): Frag | undefined =>
@@ -291,7 +339,26 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
   const canonical = options.canonicalLoadKeys ?? true;
   const zoneRule = options.zoneBeforeHistory ?? 'oldest';
   const valueType = options.valueType ?? inferValueType;
+  const access = options.access ?? FULL_ACCESS;
   const hidden = frag(hiddenScoreFilter(jx('metricKey')));
+
+  /** Rejects a tool of a whole group this connection may not read; metric collections are filtered instead. */
+  function assertReadable(collection: string): void {
+    const group = collectionGroup(collection);
+    if (group !== null) assertGroupAccessible(group, access);
+  }
+
+  /** `{ withheld }` when `access` withholds groups records of `collection` can carry. */
+  function withheld(collection: Collection): McpWithheld {
+    const groups = withheldGroups([collection], access);
+    return groups.length > 0 ? { withheld: groups } : {};
+  }
+
+  /** {@link select} under this reader's access, after refusing a withheld whole group. */
+  const read = (query: Query) => {
+    assertReadable(query.collection);
+    return select(client, query, access);
+  };
 
   /** `metricKey` is `key`, or with the Load aliases any stored spelling of it. */
   function metricKeyIs(key: string): Frag {
@@ -330,7 +397,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
     limit: number | undefined,
   ): Promise<McpRead<{ rows: McpRow[] }>> {
     const date = jx(dateKey);
-    const { rows, ctx } = await select(client, {
+    const { rows, ctx } = await read({
       collection,
       where: [
         when(from, () => frag(`${date} >= ?`, from!)),
@@ -341,7 +408,10 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
       orderBy: [`${date} DESC`, `${jx('metricKey')} ASC`],
       limit: limitOf(limit),
     });
-    return mcpRead({ rows: rows.map((r) => metricRow(r, collection)) }, ctx);
+    return mcpRead(
+      { rows: rows.map((r) => metricRow(r, collection)), ...withheld(collection) },
+      ctx,
+    );
   }
 
   /**
@@ -384,26 +454,49 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
 
     async queryCollection(args) {
       if (!isCollection(args.collection)) {
-        const { ctx } = await readInContext(client, []);
+        const { ctx } = await readInContext(client, [], { access });
         return mcpRead({ rows: [] }, ctx);
       }
-      const metricRows = METRIC_KEY_COLLECTIONS.has(args.collection);
+      const collection = args.collection;
+      // The same collections the servers offer in the tool's input schema
+      // (`mcpQueryCollections`): a metric collection with no readable key group
+      // is refused like a withheld whole-group collection.
+      if (!isReadableCollection(collection, access)) {
+        assertReadable(collection);
+        throw new ApiError(
+          403,
+          'not_shared',
+          `${collection} holds no data this connection may read: the user does not share it, or this connection was not granted it`,
+          { collection },
+        );
+      }
+      const metricRows = METRIC_KEY_COLLECTIONS.has(collection);
+      const fields = withheldFields(collection, access);
       const where = (args.filters ?? []).map((f) =>
-        metricRows && f.key === 'metricKey' && f.op === 'eq' && typeof f.value === 'string'
-          ? metricKeyIs(f.value)
-          : frag(`${jx(f.key)} ${OPS[f.op] ?? '='} ?`, f.value),
+        // A withheld field reads as null for this connection, and null matches no filter.
+        fields.has(f.key)
+          ? frag('0')
+          : metricRows && f.key === 'metricKey' && f.op === 'eq' && typeof f.value === 'string'
+            ? metricKeyIs(f.value)
+            : frag(`${jx(f.key)} ${OPS[f.op] ?? '='} ?`, f.value),
       );
-      const { rows, ctx } = await select(client, {
-        collection: args.collection,
+      const { rows, ctx } = await read({
+        collection,
         where: [...where, metricRows ? hidden : undefined],
         limit: limitOf(args.limit),
       });
-      return mcpRead({ rows: rows.map((r) => (metricRows ? metricKeyed(lift(r)) : lift(r))) }, ctx);
+      return mcpRead(
+        {
+          rows: rows.map((r) => (metricRows ? metricKeyed(lift(r)) : lift(r))),
+          ...withheld(collection),
+        },
+        ctx,
+      );
     },
 
     async listUserTimezones(args) {
       const ef = jx('effectiveFrom');
-      const { rows, ctx } = await select(client, {
+      const { rows, ctx } = await read({
         collection: 'user_timezones',
         where: [
           when(args.since, () => frag(`${ef} >= ?`, args.since!)),
@@ -416,12 +509,12 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
     },
 
     async getUserProfile() {
-      const { rows, ctx } = await select(client, { collection: 'user_profile', limit: 1 });
-      return mcpRead({ profile: rows[0] ? lift(rows[0]) : null }, ctx);
+      const { rows, ctx } = await read({ collection: 'user_profile', limit: 1 });
+      return mcpRead({ profile: rows[0] ? lift(rows[0]) : null, ...withheld('user_profile') }, ctx);
     },
 
     async getUserPreferences() {
-      const { ctx } = await readInContext(client, []);
+      const { ctx } = await readInContext(client, [], { access });
       const prefs = ctx.prefs;
       return mcpRead(
         {
@@ -437,6 +530,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
           },
           synced: hasUserPreferences(prefs),
           instructions: renderPreferenceInstructions(prefs),
+          ...(options.manifest ? { sharing: summarizeAccess(options.manifest, access) } : {}),
         },
         ctx,
       );
@@ -464,7 +558,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
 
     async listDailyStressBurden(args) {
       const isoDate = jx('isoDate');
-      const { rows, ctx } = await select(client, {
+      const { rows, ctx } = await read({
         collection: 'daily_stress_burden',
         where: [
           when(args.isoDateFrom, () => frag(`${isoDate} >= ?`, args.isoDateFrom!)),
@@ -489,7 +583,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
     async listHeartRateMinute(args) {
       const limit = limitOf(args.limit);
       const minute = jx('minuteStartUtc');
-      const { rows, ctx } = await select(client, {
+      const { rows, ctx } = await read({
         collection: 'heart_rate_minute',
         where: [
           when(args.fromUtcMs, () => frag(`${minute} >= ?`, args.fromUtcMs!)),
@@ -516,7 +610,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
 
     async listSleepSessions(args) {
       const isoDate = jx('isoDate');
-      const { rows, ctx } = await select(client, {
+      const { rows, ctx } = await read({
         collection: 'sleep_sessions',
         where: [
           when(args.isoDateFrom, () => frag(`${isoDate} >= ?`, args.isoDateFrom!)),
@@ -526,12 +620,15 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
         limit: limitOf(args.limit),
         timezones: true,
       });
-      return mcpRead({ rows: rows.map((r) => sleepSession(r, ctx)) }, ctx);
+      return mcpRead(
+        { rows: rows.map((r) => sleepSession(r, ctx)), ...withheld('sleep_sessions') },
+        ctx,
+      );
     },
 
     async listHrZoneHistory(args) {
       const eff = jx('effectiveFromIsoDate');
-      const { rows, ctx } = await select(client, {
+      const { rows, ctx } = await read({
         collection: 'hr_zone_history',
         where: [when(args.effectiveFromDate, () => frag(`${eff} >= ?`, args.effectiveFromDate!))],
         orderBy: [`${eff} DESC`],
@@ -542,7 +639,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
 
     async listActivities(args) {
       const started = jx('startedAtUtc');
-      const { rows, ctx } = await select(client, {
+      const { rows, ctx } = await read({
         collection: 'activities',
         where: [
           when(args.startedFromUtcMs, () => frag(`${started} >= ?`, args.startedFromUtcMs!)),
@@ -551,12 +648,12 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
         orderBy: [`${started} DESC`],
         limit: limitOf(args.limit),
       });
-      return mcpRead({ rows: rows.map((r) => activityRow(r)) }, ctx);
+      return mcpRead({ rows: rows.map((r) => activityRow(r)), ...withheld('activities') }, ctx);
     },
 
     async listLogEntries(args) {
       const isoDate = jx('isoDate');
-      const { rows, ctx } = await select(client, {
+      const { rows, ctx } = await read({
         collection: 'log_entries',
         where: [
           when(args.isoDateFrom, () => frag(`${isoDate} >= ?`, args.isoDateFrom!)),
@@ -608,7 +705,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
 
     async getActivity(args) {
       // The id as given: the integer 700 and the text "700" are different ids.
-      const { rows, ctx } = await select(client, {
+      const { rows, ctx } = await read({
         collection: 'activities',
         where: [frag('id = ?', bindId(args.id))],
         limit: 1,
@@ -616,12 +713,16 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
       });
       const row = rows[0];
       return mcpRead(
-        { activity: row ? { ...activityRow(row), attachment: row.attachment ?? null } : null },
+        {
+          activity: row ? { ...activityRow(row), attachment: row.attachment ?? null } : null,
+          ...withheld('activities'),
+        },
         ctx,
       );
     },
 
     async listAssessments(args) {
+      assertReadable('assessment_snapshots');
       const includeMetrics = args.includeMetrics ?? true;
       const includeReferences = args.includeReferences ?? false;
       const requested = args.limit ?? MCP_ASSESSMENT_DEFAULT_LIMIT;
@@ -663,6 +764,7 @@ export function createMcpReader(client: SqlClient, options: McpReadOptions = {})
       const { ctx, results } = await readInContext(
         client,
         includeMetrics ? [snapshots, metrics] : [snapshots],
+        { access },
       );
       const byWeek = new Map<string, McpRow[]>();
       for (const r of (results[1] ?? []).map(recordOf)) {

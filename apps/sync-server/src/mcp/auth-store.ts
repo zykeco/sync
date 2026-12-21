@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
+import type { Scope } from '@zykeco/data-api';
+
 export interface RegisteredClient {
   clientId: string;
   redirectUris: string[];
@@ -12,6 +14,8 @@ export interface AuthCodeRecord {
   redirectUri: string;
   codeChallenge: string;
   codeChallengeMethod: 'S256';
+  /** The scopes the owner approved on the consent page; null = full access. */
+  scopes: Scope[] | null;
   expiresAt: number;
 }
 

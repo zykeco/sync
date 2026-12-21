@@ -1,5 +1,8 @@
 import 'dotenv/config';
 
+import { scopeOfGroup, type Scope } from '@zykeco/data-api';
+import { OPTIONAL_SHARING_GROUPS } from '@zykeco/sync-protocol';
+
 export interface Env {
   port: number;
   databaseUrl: string;
@@ -19,7 +22,7 @@ export interface Env {
 }
 
 export interface RestApiEnv {
-  /** Extra read-only keys from `API_KEYS`; each grants `data:read` only. */
+  /** Extra read-only keys from `API_KEYS`: `data:read`, or limited to some groups. */
   apiKeys: ApiKey[];
 }
 
@@ -27,6 +30,12 @@ export interface RestApiEnv {
 export interface ApiKey {
   name: string;
   secret: string;
+  /**
+   * What the key may read: `['data:read']` (every group, also groups added
+   * later) without a third part, otherwise one `data:read:<group>` per listed
+   * group (`basics` is implied).
+   */
+  scopes: Scope[];
 }
 
 /** The shortest secret `API_KEYS` accepts. */
@@ -123,12 +132,21 @@ function booleanEnv(name: string, def: boolean): boolean {
   throw new Error(`${name} must be true or false`);
 }
 
+type OptionalGroup = (typeof OPTIONAL_SHARING_GROUPS)[number];
+
+const OPTIONAL_GROUPS: ReadonlySet<string> = new Set(OPTIONAL_SHARING_GROUPS);
+
 /**
- * Parses `API_KEYS`: `name:secret` entries separated by commas. The secret is
- * everything after the first colon. Names must be unique and match
- * `[A-Za-z0-9_.-]{1,64}`; secrets must be unique, one bearer token
- * (`API_KEY_SECRET`) and at least {@link API_KEY_MIN_LENGTH} characters. Errors name the entry by position or
- * name, never by its secret, so a typo never prints a key into a log.
+ * Parses `API_KEYS`: entries separated by commas, each `name:secret` (reads
+ * every group, `data:read`) or `name:secret:groups` with the groups separated
+ * by `|` (e.g. `coach:<secret>:sleep|activity`, reads those groups and
+ * `basics`). A secret never contains `:` or `|`, so the format is unambiguous.
+ * Names must be unique and match `[A-Za-z0-9_.-]{1,64}`; secrets must be
+ * unique, one bearer token (`API_KEY_SECRET`) and at least
+ * {@link API_KEY_MIN_LENGTH} characters; groups must be known optional groups
+ * (`basics` is always included and is not listed). Errors name the entry by
+ * position or name, never by its secret, so a typo never prints a key into a
+ * log.
  */
 export function parseApiKeys(raw: string): ApiKey[] {
   const keys: ApiKey[] = [];
@@ -137,12 +155,14 @@ export function parseApiKeys(raw: string): ApiKey[] {
     .map((e) => e.trim())
     .filter(Boolean);
   entries.forEach((entry, index) => {
-    const colon = entry.indexOf(':');
-    if (colon < 0) {
-      throw new Error(`API_KEYS entry ${index + 1} is not in the form name:secret`);
+    const parts = entry.split(':');
+    if (parts.length < 2 || parts.length > 3) {
+      throw new Error(
+        `API_KEYS entry ${index + 1} is not in the form name:secret or name:secret:groups`,
+      );
     }
-    const name = entry.slice(0, colon).trim();
-    const secret = entry.slice(colon + 1).trim();
+    const name = parts[0]!.trim();
+    const secret = parts[1]!.trim();
     if (!API_KEY_NAME.test(name)) {
       throw new Error(
         `API_KEYS entry ${index + 1}: the name must be 1 to 64 characters of A-Z, a-z, 0-9, _ . -`,
@@ -164,9 +184,31 @@ export function parseApiKeys(raw: string): ApiKey[] {
     if (keys.some((k) => k.secret === secret)) {
       throw new Error(`API_KEYS entry ${name}: the secret is used by another entry`);
     }
-    keys.push({ name, secret });
+    const scopes = parts.length === 3 ? groupScopes(name, parts[2]!) : (['data:read'] as Scope[]);
+    keys.push({ name, secret, scopes });
   });
   return keys;
+}
+
+/** The scopes of an entry's third part: `|`-separated optional groups, at least one. */
+function groupScopes(name: string, raw: string): Scope[] {
+  const groups = raw.split('|').map((g) => g.trim());
+  if (groups.length === 0 || groups.some((g) => g === '')) {
+    throw new Error(
+      `API_KEYS entry ${name}: list the groups after the second colon, separated by | (e.g. sleep|activity)`,
+    );
+  }
+  for (const group of groups) {
+    if (!OPTIONAL_GROUPS.has(group)) {
+      // Named only when it looks like a group name: a misplaced secret is never printed.
+      const shown = /^[a-z_]{1,32}$/.test(group) ? ` ${group}` : '';
+      throw new Error(
+        `API_KEYS entry ${name}: unknown group${shown}; use ${OPTIONAL_SHARING_GROUPS.join(', ')} (basics is always included)`,
+      );
+    }
+  }
+  const listed = new Set(groups);
+  return OPTIONAL_SHARING_GROUPS.filter((g: OptionalGroup) => listed.has(g)).map(scopeOfGroup);
 }
 
 /**

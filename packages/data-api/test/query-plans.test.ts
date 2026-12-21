@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { accessOfGroups, allowsGroup, FULL_ACCESS, type GroupAccess } from '@zykeco/sync-protocol';
+import { collectionGroup } from '@zykeco/server-core';
+
 import { encodeListCursor } from '../src/cursor.js';
 import { changesQuery } from '../src/read/changes.js';
 import { listResource, type ListParams } from '../src/read/list.js';
 import { SERVER_INDEXED } from '../src/read/indexes.js';
 import { LIST_RESOURCES } from '../src/read/resources.js';
+import { accessFingerprint } from '../src/read/sharing.js';
 import { type SqlClient, type SqlStatement } from '../src/sql.js';
 import { createTestStore } from './harness.js';
 
@@ -43,6 +47,9 @@ function walksIndexInOrder(steps: Step[], table: string, index: string): boolean
 }
 
 const STATE = { epoch: 0, scoreHidden: false };
+
+/** Full access, and a reader of a few groups (the sharing condition joins the WHERE). */
+const ACCESSES: GroupAccess[] = [FULL_ACCESS, accessOfGroups(['sleep', 'stress', 'scores'])];
 
 /** The sort indexes both servers ship in their own migrations, by collection. */
 const SHIPPED_INDEXES = new Map([
@@ -96,12 +103,14 @@ describe('query plans', () => {
     for (const options of [
       { collections: null, withRecords: false },
       { collections: ['daily_metrics', 'activities'] as const, withRecords: true },
+      { collections: null, withRecords: true, access: ACCESSES[1] },
     ]) {
       const query = changesQuery({
         after: 10,
         collections: options.collections ? [...options.collections] : null,
         withRecords: options.withRecords,
         limit: 101,
+        access: options.access,
       });
       const steps = await plan(query.sql, query.args);
       const text = steps.map((s) => `${s.id} ${s.parent} ${s.detail}`).join('\n');
@@ -114,16 +123,22 @@ describe('query plans', () => {
   // a continuation deep into the history pays that again and again.
   it('reads every typed list, first page and continuation, through an index in order', async () => {
     for (const def of LIST_RESOURCES) {
-      for (const order of ['desc', 'asc'] as const) {
+      for (const [order, access] of ACCESSES.flatMap((a) =>
+        (['desc', 'asc'] as const).map((o) => [o, a] as const),
+      )) {
+        // A collection the reader may not read is refused before any query.
+        const group = collectionGroup(def.collection);
+        if (group !== null && !allowsGroup(access, group)) continue;
         const params: ListParams = { order };
         if (def.range?.required) Object.assign(params, { from: '0', to: '60000' });
         const keys = [...def.sort.map(() => 1), 'id-1'];
-        for (const cursor of [undefined, encodeListCursor(def.name, STATE, order, keys)]) {
+        const state = { ...STATE, access: accessFingerprint(access) };
+        for (const cursor of [undefined, encodeListCursor(def.name, state, order, keys)]) {
           const query = await capturedQuery((client) =>
-            listResource(client, def, { ...params, cursor }),
+            listResource(client, def, { ...params, cursor }, access),
           );
           const steps = await plan(query.sql, query.args);
-          const text = `${def.name} ${order} ${cursor ? 'continuation' : 'first page'}\n${steps
+          const text = `${def.name} ${order} ${cursor ? 'continuation' : 'first page'} ${accessFingerprint(access)}\n${steps
             .map((s) => `${s.id} ${s.parent} ${s.detail}`)
             .join('\n')}`;
           // The shipped schema: a server's own index where it has one, ours elsewhere.

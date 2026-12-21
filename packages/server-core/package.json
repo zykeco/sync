@@ -38,7 +38,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test",
+    "test": "node --test 'test/**/*.test.ts'",
     "clean": "rm -rf dist .tsbuildinfo",
     "publish:dry": "npm pack --dry-run",
     "release": "npm publish"

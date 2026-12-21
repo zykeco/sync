@@ -1,4 +1,4 @@
-import type { Collection } from '@zykeco/sync-protocol';
+import type { Collection, SharingGroup, SharingManifest } from '@zykeco/sync-protocol';
 
 /**
  * The webhook event types.
@@ -33,8 +33,17 @@ export function isWebhookEventType(value: unknown): value is WebhookEventType {
  *   gone.
  * - `epoch_changed`: the store was reset without the server's wipe purge
  *   (which sends `data.wiped` instead).
+ * - `sharing_changed`: the user changed what they share with the server.
+ *   Withheld data was deleted from the store, and records of groups shared
+ *   again arrive as the app sends them; events cannot tell the receiver which
+ *   copies to drop.
  */
-export const RESYNC_REASONS = ['visibility_changed', 'deletions_pruned', 'epoch_changed'] as const;
+export const RESYNC_REASONS = [
+  'visibility_changed',
+  'deletions_pruned',
+  'epoch_changed',
+  'sharing_changed',
+] as const;
 export type ResyncReason = (typeof RESYNC_REASONS)[number];
 
 /** Why an endpoint is disabled: `failing` is set by the delivery engine, the rest by the server. */
@@ -51,11 +60,19 @@ export interface WebhookEndpoint {
   events: readonly WebhookEventType[] | null;
   /** Whether `records.changed` carries the records (up to 100 per event). */
   includeRecords: boolean;
+  /**
+   * The data groups the endpoint's events may carry, ids included; `null`:
+   * every group of its `collections`, the groups embedded in them included
+   * (see `endpointGroups`). A body is built for these groups intersected with
+   * what the user shares, rows and fields.
+   */
+  groups: readonly SharingGroup[] | null;
   enabled: boolean;
   disabledReason: DisabledReason | null;
   /**
-   * Goes up with every change of the URL, `includeRecords`, collections or
-   * events. A delivery is sent only under the revision it was built for.
+   * Goes up with every change of the URL, `includeRecords`, collections,
+   * groups or events. A delivery is sent only under the revision it was built
+   * for.
    */
   configRevision: number;
   secret: string;
@@ -106,8 +123,36 @@ export interface NewDelivery {
   eventType: WebhookEventType;
   /** The unsigned JSON body; signed anew at every attempt. */
   body: string;
-  /** Whether the body holds records (health data): shown and retried only with `data:read`. */
+  /**
+   * Whether the body holds records (health data), not only ids. Says nothing
+   * about access: what a caller needs to see or retry a delivery follows
+   * from {@link groups}.
+   */
   holdsRecords: boolean;
+  /**
+   * What the body may contain, ids included:
+   *
+   * - groups, in `SHARING_GROUPS` order: the groups of its records and of
+   *   the ids it names, and the embedded groups its records were built with;
+   * - `null`: the body needs **full access**, because a row in it names no
+   *   group (an unknown metric key, an integer id without a key). Only a
+   *   caller with `data:read` sees or retries it, it is sent only while the
+   *   user shares everything (`mode: 'all'`; a `custom` manifest never passes,
+   *   even one listing every group known today), and a narrowing to any
+   *   `custom` manifest purges its body;
+   * - empty: an event without data (`data.wiped`, `data.resync_required`,
+   *   `webhook.test`).
+   *
+   * The delivery log shows the body and the response excerpt only to a caller
+   * whose scopes cover them, a manual retry of a delivery with data (not
+   * empty) needs scopes covering them, and a sharing purge deletes a body
+   * that names a group no longer shared. A server with delivery rows from
+   * before this field reads them as `null` for `records.changed` (any row may
+   * be in them) and as empty for every other event type (those carry no
+   * data). Only `records.changed` deliveries are purged or refused by their
+   * groups.
+   */
+  groups: readonly SharingGroup[] | null;
   /**
    * Whether the body names or holds a Ready Score record (built while the
    * score was shown). Such a delivery is cancelled, never sent, once the
@@ -215,6 +260,11 @@ export interface WebhookStore {
   /**
    * Writes an attempt's result to the delivery and the endpoint, only while
    * the delivery is still pending (a purge or a cancel in between wins).
+   *
+   * A server with a sharing fence (see `WebhookEngineDeps.sharingFenced`)
+   * checks it in the same transaction and, while it is up, writes the result
+   * without `responseExcerpt` (the receiver may echo what it got). The engine
+   * checks the fence before the write too.
    */
   recordAttempt(deliveryId: string, record: AttemptRecord): Promise<void>;
   /**
@@ -239,6 +289,37 @@ export interface WebhookStore {
    * for an attempt in flight and none starts before it has committed.
    */
   purgeForWipe(input: { wipeId: string; deliveries: readonly NewDelivery[] }): Promise<void>;
+  /**
+   * The sharing purge (Zyke Sync sharing plan, section 4.3 step 3), in one
+   * transaction, after the store was cleaned for `manifest`:
+   *
+   * - for deliveries in every state: deletes the body of every delivery that
+   *   holds records, and of every delivery whose `groups` name a group
+   *   `manifest` does not share (thin bodies name records by id), and every
+   *   response excerpt;
+   * - cancels every pending `records.changed` delivery and moves each
+   *   endpoint's cursor back to the lowest `cursorFrom` among those of the
+   *   cursor's epoch (never forward), so their range is built again under the
+   *   new policy. Pending `data.wiped`, `data.resync_required` and
+   *   `webhook.test` deliveries carry no data and stay;
+   * - inserts the given `data.resync_required` deliveries (see
+   *   `buildSharingResyncDelivery`: one per endpoint, reason
+   *   `sharing_changed`, its id derived from the endpoint and `revision`), each
+   *   only if its id is not there yet.
+   *
+   * Idempotent while the server's sharing fence is up (no dispatch, so no
+   * delivery is built in between): a rerun finds nothing pending to cancel and
+   * queues nothing twice. Lift the fence in the same transaction where the
+   * store can. Afterwards the server marks the owner for dispatch.
+   *
+   * Run it through the engine (`engine.purgeForSharing`), which holds the
+   * owner's dispatch lock and send gate.
+   */
+  purgeForSharing(input: {
+    revision: number;
+    manifest: SharingManifest;
+    deliveries: readonly NewDelivery[];
+  }): Promise<void>;
   /**
    * Queues one delivery outside a dispatch (`webhook.test`), only while the
    * endpoint still has `delivery.endpointRevision`; answers false otherwise.
@@ -285,7 +366,7 @@ export interface WebhookManagementStore {
    * `expectedRevision`; answers false otherwise.
    *
    * When `next.configRevision` is higher (the URL, `includeRecords`,
-   * collections or events changed; see `applyEndpointPatch`), in the same
+   * collections, groups or events changed; see `applyEndpointPatch`), in the same
    * transaction, every pending delivery of an older revision is:
    *
    * - `records.changed`: cancelled, its body and response excerpt deleted,

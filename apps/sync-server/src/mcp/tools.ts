@@ -4,16 +4,19 @@ import {
   MCP_ASSESSMENT_DEFAULT_LIMIT,
   MCP_ASSESSMENT_MAX_LIMIT,
   MCP_ASSESSMENT_MAX_LIMIT_WITH_METRICS,
+  mcpQueryCollections,
   type McpFilter,
 } from '@zykeco/data-api';
 import {
+  COLLECTIONS,
   RECORD_ID_MAX_LENGTH,
   RecordId,
   SCORE_SCALE_NOTE,
   STORED_SCORE_NOTE,
+  type GroupAccess,
+  type SharingManifest,
 } from '@zykeco/sync-protocol';
 
-import { COLLECTIONS } from '../collections.js';
 import type { Db } from '../db/client.js';
 import { inferValueType } from './metric-types.js';
 import type { ToolDefinition } from './server.js';
@@ -33,20 +36,30 @@ const UnixMs = Type.Integer({ minimum: 0 });
  * `valueType` rule. Each call reads the zones and the preferences in its own
  * read transaction and answers them with its result, so the dispatch filters
  * and renders its guidance from the very preferences the SQL saw.
+ *
+ * With `sharing`, every read is limited to the connection's access (records
+ * of withheld groups not read, withheld fields null, a tool of a withheld
+ * group refused as `not_shared`), and `query_collection` lists only the
+ * collections the connection can read. Without it, everything is readable.
  */
-export function buildTools(db: Db): ToolDefinition[] {
+export function buildTools(
+  db: Db,
+  sharing?: { manifest: SharingManifest; access: GroupAccess },
+): ToolDefinition[] {
   const reader = createMcpReader(db.$client, {
     canonicalLoadKeys: false,
     zoneBeforeHistory: 'none',
     valueType: inferValueType,
+    ...(sharing ? { access: sharing.access, manifest: sharing.manifest } : {}),
   });
+  const collections = sharing ? mcpQueryCollections(sharing.access) : [...COLLECTIONS];
   return [
     {
       name: 'query_collection',
       description: `Generic schemaless query over any synced collection. Filters compare JSON payload keys; returns the matching records (payload fields lifted to the top level). Use the specialized list_* tools when you want timezone/duration decoration. ${STORED_SCORE_NOTE}`,
       inputSchema: Type.Object(
         {
-          collection: Type.Union(COLLECTIONS.map((c) => Type.Literal(c))),
+          collection: Type.Union(collections.map((c) => Type.Literal(c))),
           filters: Type.Optional(
             Type.Array(
               Type.Object(

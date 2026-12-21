@@ -29,7 +29,7 @@ const ERROR_RESPONSES: Record<number, string> = {
   404: 'not_found',
   405: 'managed_by_environment: this server configures webhook endpoints in its environment',
   409: 'limit_exceeded',
-  410: 'cursor_expired: the data changed under the cursor (a wipe, or pruned deletions); read again without a cursor',
+  410: 'cursor_expired: the data or its visibility changed under the cursor (a wipe, pruned deletions, a change of the hidden score, of sharing or of the scopes); read again without a cursor',
   423: 'account_deleting or data_deleting',
   429: 'rate_limited (with Retry-After)',
   503: 'sync_cold_unavailable: the store is being restored, retry later',
@@ -113,6 +113,13 @@ function operation(op: OperationDoc): Record<string, unknown> {
 }
 
 const fromDataRoute = (route: DataRoute): OperationDoc => ({
+  ...(route.group && route.group !== 'basics'
+    ? {
+        errorDescriptions: {
+          403: `not_shared: the user does not share ${route.group} data; insufficient_scope: the scopes grant neither data:read nor data:read:${route.group} (or a server-specific refusal)`,
+        },
+      }
+    : {}),
   method: 'get',
   path: route.path,
   summary: route.summary,

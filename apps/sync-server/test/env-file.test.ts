@@ -62,6 +62,15 @@ describe('updateEnvFile (zyke-sync-startup)', () => {
     assert.equal(update.values.API_KEYS, 'grafana:' + 'a'.repeat(32));
   });
 
+  it('keeps the groups of a scoped API_KEYS entry while filling in the secrets', () => {
+    const keys = 'coach:' + 'c'.repeat(40) + ':sleep|activity,grafana:' + 'a'.repeat(32);
+    const update = updateEnvFile(`API_KEYS=${keys}\nREAD_SECRET=\n`, secrets());
+    assert.equal(update.changed, true);
+    assert.equal(update.values.API_KEYS, keys);
+    assert.ok(update.text.startsWith(`API_KEYS=${keys}\n`), update.text);
+    assert.equal(parse(update.text).API_KEYS, keys);
+  });
+
   it('fills an empty secret on its own line instead of adding a second one', () => {
     const existing =
       'READ_SECRET=\nAPI_KEYS=x:' + 'c'.repeat(32) + '\nWRITE_SECRET=""\nPORT=3000\n';

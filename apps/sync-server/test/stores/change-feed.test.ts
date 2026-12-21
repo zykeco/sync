@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, test } from 'node:test';
@@ -11,8 +11,10 @@ import {
   CHANGE_FEED_INSTALL,
   CHANGE_FEED_MIGRATION,
   CHANGE_FEED_PRUNE_TOMBSTONES,
+  CHANGE_FEED_V2_INSTALL,
   type RecordsStore,
 } from '@zykeco/server-core';
+import { migrate } from 'drizzle-orm/libsql/migrator';
 
 import { createDb, type Db } from '../../src/db/client.js';
 import { runMigrations } from '../../src/db/migrate.js';
@@ -33,6 +35,10 @@ const PRE_FEED_RECORDS_DDL = `CREATE TABLE records (
 const MIGRATION_FILE = fileURLToPath(
   new URL('../../drizzle/0003_change-feed.sql', import.meta.url),
 );
+const V2_MIGRATION_FILE = fileURLToPath(
+  new URL('../../drizzle/0004_tombstone-metric-key.sql', import.meta.url),
+);
+const MIGRATIONS_FOLDER = fileURLToPath(new URL('../../drizzle', import.meta.url));
 
 /** Clients and temp directories a test opened; closed and removed after each test. */
 const opened: Array<{ client: Client; dir: string }> = [];
@@ -175,6 +181,27 @@ for (const [name, open] of variants) {
       assert.equal(await seqOf(client, 'activities', 'x'), 4);
     });
 
+    test("a tombstone keeps the deleted row's metric key", async () => {
+      await fresh();
+      await store.upsertBatch(
+        'daily_metrics',
+        [row(7, 10, { metricKey: 'stress_level' }), row('rhr:2026-12-01', 10, {}), row(8, 10, {})],
+        1000,
+      );
+      await store.deleteBatch('daily_metrics', [7, 'rhr:2026-12-01', 8]);
+      const result = await client.execute(
+        'SELECT id, metric_key FROM record_tombstones ORDER BY change_seq',
+      );
+      assert.deepEqual(
+        result.rows.map((r) => [r.id, r.metric_key]),
+        [
+          [7, 'stress_level'],
+          ['rhr:2026-12-01', 'rhr'],
+          [8, ''],
+        ],
+      );
+    });
+
     test('integer and string ids keep their own tombstones', async () => {
       await fresh();
       await store.upsertBatch('log_entries', [row(5, 10), row('5', 10)], 1000);
@@ -258,6 +285,57 @@ describe('change feed: backfill and parity', () => {
         statements.some((s) => s.endsWith(`${statement};`)),
         `missing from 0003_change-feed.sql:\n${statement}`,
       );
+    }
+  });
+
+  test('the Drizzle migration of version 2 appends CHANGE_FEED_V2_INSTALL verbatim', () => {
+    const migration = readFileSync(V2_MIGRATION_FILE, 'utf8');
+    const statements = migration.split('--> statement-breakpoint').map((s) => s.trim());
+    for (const statement of CHANGE_FEED_V2_INSTALL) {
+      assert.ok(
+        statements.some((s) => s.endsWith(`${statement};`)),
+        `missing from 0004_tombstone-metric-key.sql:\n${statement}`,
+      );
+    }
+  });
+
+  test('a store of version 1 upgrades in place: old tombstones keep no key, new ones get theirs', async () => {
+    // The migrations up to 0003 alone: a database of a server before version 2.
+    const dir = mkdtempSync(join(tmpdir(), 'zyke-sync-feed-v1-'));
+    try {
+      const folder = join(dir, 'drizzle');
+      cpSync(MIGRATIONS_FOLDER, folder, { recursive: true });
+      const journalFile = join(folder, 'meta', '_journal.json');
+      const journal = JSON.parse(readFileSync(journalFile, 'utf8')) as { entries: unknown[] };
+      writeFileSync(
+        journalFile,
+        JSON.stringify({ ...journal, entries: journal.entries.slice(0, 4) }),
+      );
+      const db = openDb();
+      await migrate(db, { migrationsFolder: folder });
+      const client = db.$client;
+      const store = createRecordsStore(db);
+      await store.upsertBatch(
+        'daily_metrics',
+        [row(1, 10, { metricKey: 'stress_level' }), row(2, 10, { metricKey: 'stress_level' })],
+        1000,
+      );
+      await store.deleteBatch('daily_metrics', [1]);
+
+      await runMigrations(db);
+      await store.deleteBatch('daily_metrics', [2]);
+      const result = await client.execute(
+        'SELECT id, metric_key FROM record_tombstones ORDER BY change_seq',
+      );
+      assert.deepEqual(
+        result.rows.map((r) => [r.id, r.metric_key]),
+        [
+          [1, null],
+          [2, 'stress_level'],
+        ],
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

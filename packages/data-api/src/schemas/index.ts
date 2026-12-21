@@ -7,6 +7,7 @@ import {
   COLLECTIONS,
   joinOr,
   RECORD_ID_MAX_LENGTH,
+  SHARING_GROUPS,
 } from '@zykeco/sync-protocol';
 
 import { API_ERROR_CODES } from '../errors.js';
@@ -63,6 +64,24 @@ export const ErrorBody = Type.Object(
   { $id: 'Error' },
 );
 
+export const SharingGroupName = Type.Union(
+  SHARING_GROUPS.map((g) => Type.Literal(g)),
+  { description: 'A sharing group: a kind of data the user shares or not' },
+);
+
+/** `meta` of an answer some of whose data this caller may not see. */
+export const WithheldMeta = Type.Optional(
+  Type.Object(
+    {
+      withheld: Type.Array(SharingGroupName, {
+        description:
+          'The groups this resource can carry that the caller may not see (not shared by the user, or not granted by the scopes): their records are left out and their fields are null',
+      }),
+    },
+    { description: 'Present only when something is withheld' },
+  ),
+);
+
 export const Page = <T extends TSchema>(item: T, extra: Parameters<typeof Type.Object>[0] = {}) =>
   Type.Object({
     data: Type.Array(item),
@@ -70,6 +89,7 @@ export const Page = <T extends TSchema>(item: T, extra: Parameters<typeof Type.O
       Type.String({ description: 'Pass as `cursor` for the next page; null on the last page' }),
     ),
     ...extra,
+    meta: WithheldMeta,
   });
 
 export const Single = <T extends TSchema>(item: T) => Type.Object({ data: item });
@@ -483,18 +503,47 @@ export const ChangesPage = Type.Object({
   data: Type.Array(Change),
   nextCursor: Type.String({ description: 'Always set: continue from here, now or later' }),
   hasMore: Type.Boolean(),
+  meta: WithheldMeta,
 });
 
 export const CollectionInfo = Type.Object({
   name: CollectionName,
-  count: Type.Integer(),
+  count: Type.Integer({ description: 'The records this caller may see' }),
   path: Type.String(),
+});
+
+export const SharingSummary = Type.Object(
+  {
+    mode: Type.Union([Type.Literal('all'), Type.Literal('custom')], {
+      description:
+        '`all`: the user shares everything, groups added later included; `custom`: only the groups marked shared',
+    }),
+    groups: Type.Array(
+      Type.Object({
+        id: SharingGroupName,
+        shared: Type.Boolean({ description: 'Whether the user shares this group' }),
+        accessible: Type.Boolean({
+          description: 'Whether this caller may read it: shared, and granted by its scopes',
+        }),
+      }),
+    ),
+  },
+  {
+    description:
+      'What the user shares and what this caller may read. Data of a group that is not accessible is not shared or not granted: it is not missing.',
+  },
+);
+
+export const CollectionsPage = Type.Object({
+  data: Type.Array(CollectionInfo),
+  sharing: SharingSummary,
 });
 
 export const Whoami = Type.Object({
   server: Type.Union([Type.Literal('zyke-cloud'), Type.Literal('self-hosted')]),
   scopes: Type.Array(Type.Union(SCOPES.map((s) => Type.Literal(s)))),
   keyId: Type.Optional(Nullable(Type.String())),
+  sharing: SharingSummary,
 });
 
 // Webhooks (`/v1/webhooks` and the events sent to endpoints).

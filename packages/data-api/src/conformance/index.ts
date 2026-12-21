@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import type { RecordId, RecordWrite } from '@zykeco/sync-protocol';
+import type { RecordId, RecordWrite, SharingManifest } from '@zykeco/sync-protocol';
 
 import type { Scope } from '../scopes.js';
 import { verifyWebhook } from '../webhooks/signing.js';
@@ -12,6 +12,19 @@ import { verifyWebhook } from '../webhooks/signing.js';
  *
  * Framework-neutral: pass your runner's `describe` and `it` (node:test,
  * Vitest, …). Assertions throw `node:assert` errors.
+ *
+ * Harness changes for data sharing (0.23):
+ *
+ * - `token(scopes)` must also issue group scopes (`data:read:sleep`): the
+ *   sharing cases mint credentials with exactly the scopes they name.
+ * - `setSharing(manifest)` is new and required: it changes the user's sharing
+ *   policy through the server's real path (policy, drain, `enforceSharing` on
+ *   the store, the webhook purge) and answers once all of it is applied. The
+ *   data routes' `sharingOf` must answer that manifest from then on.
+ * - `mcp(scopes, tool, args)` is new and optional: calls one MCP tool as a
+ *   connection granted `scopes` (under the stored manifest) and answers the
+ *   tool's result object, or throws for a tool error. Without it the MCP
+ *   checks of the sharing cases are skipped.
  */
 export interface ConformanceTestApi {
   describe: (name: string, fn: () => void) => unknown;
@@ -35,6 +48,20 @@ export interface ConformanceHarness {
   wipe: () => Promise<void>;
   /** Prunes the change feed tombstones deleted before `cutoffMs`. */
   pruneTombstones: (cutoffMs: number) => Promise<void>;
+  /**
+   * Changes the user's sharing policy as the server's policy route does:
+   * stores the manifest (reads use it at once), drains webhook dispatch and
+   * sends, enforces it on the store (`enforceSharing`) and purges the webhook
+   * copies; answers once everything is applied. Each call is a new revision.
+   */
+  setSharing: (manifest: SharingManifest) => Promise<void>;
+  /**
+   * Calls one MCP tool as a connection granted `scopes`, under the stored
+   * sharing manifest, and answers the tool's result object (the reader's
+   * `result`, without the server's `userPreferences`); rejects for a tool
+   * error. Absent: the MCP checks are skipped.
+   */
+  mcp?: (scopes: readonly Scope[], tool: string, args: Record<string, unknown>) => Promise<unknown>;
   /** The server's webhooks, driven deterministically; absent: the webhook cases are skipped. */
   webhooks?: ConformanceWebhooks;
   close: () => Promise<void>;
@@ -895,10 +922,10 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
         // An integer id is an opaque row number: its deletion names no key and
         // carries no value, and a reader never received row 6 under this
         // visibility (cursors expire when it changes). Only that some row was
-        // deleted shows. Withholding integer-id deletions would leave every
-        // deleted old-app row behind in every consumer, as a tombstone cannot
-        // tell a score row from any other. Text ids name their key and stay
-        // withheld.
+        // deleted shows. The Ready Score rule reads a deletion's id alone, so
+        // withholding integer-id deletions would leave every deleted old-app
+        // row behind in every consumer. Text ids name their key and stay
+        // withheld. (Data sharing reads the key the tombstone kept instead.)
         const next = await feed(s, start.nextCursor);
         assert.deepEqual(
           next.data.map((c) => [c.id, c.op]),
@@ -952,6 +979,359 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
           'cursor_expired',
         );
         assert.deepEqual((await feed(s, null)).data, []);
+      }),
+    );
+  });
+
+  describe('data API conformance: data sharing', () => {
+    const custom = (...groups: string[]): SharingManifest =>
+      ({ v: 1, mode: 'custom', groups }) as SharingManifest;
+
+    /** A night with the day's stress values and its Sleep Score embedded. */
+    const night = (id: string, isoDate: string) =>
+      rec(id, {
+        isoDate,
+        sleepOnsetS: T0 / 1000,
+        wakeTimeS: T0 / 1000 + 8 * 3600,
+        sleepMeanStress: 37,
+        sleepStressBurden: 0.25,
+        sleepScore: 83,
+      });
+
+    async function seed(s: Session): Promise<void> {
+      await s.h.push('user_profile', [rec(1, { name: 'Ada', customLogDefinitions: '[]' })]);
+      await s.h.push('sleep_sessions', [night('n1', '2026-12-01')]);
+      await s.h.push('daily_stress_burden', [rec('d1', { isoDate: '2026-12-01', burden: 0.4 })]);
+      await s.h.push('daily_metrics', [
+        metric('sleep_optimum_s', '2026-12-01', 28_800),
+        metric('stress_level', '2026-12-01', 31),
+        metric('rhr', '2026-12-01', 52),
+      ]);
+    }
+
+    const groupsOf = (body: Record<string, unknown>) =>
+      Object.fromEntries(
+        (
+          (body.sharing as { groups: { id: string; shared: boolean; accessible: boolean }[] })
+            .groups ?? []
+        ).map((g) => [g.id, [g.shared, g.accessible]]),
+      );
+
+    it(
+      'serves a reader holding only data:read:sleep the sleep sessions without the stress values',
+      withSession(async (s) => {
+        await seed(s);
+        await s.h.setSharing(custom('sleep', 'stress'));
+        const sleepOnly = await s.h.token(['data:read:sleep']);
+        if (!sleepOnly) return;
+        const json = async (path: string) => {
+          const res = await s.get(path, sleepOnly);
+          const body = (await res.json()) as Record<string, unknown>;
+          assert.equal(res.status, 200, `${path}: ${JSON.stringify(body)}`);
+          return body;
+        };
+        const stripped = (payload: Record<string, unknown>) => {
+          assert.equal(payload.sleepMeanStress, null);
+          assert.equal(payload.sleepStressBurden, null);
+          // The manifest does not share scores: withheld from every reader.
+          assert.equal(payload.sleepScore, null);
+        };
+
+        // Typed REST.
+        const sessions = await json('/v1/data/sleep-sessions');
+        assert.deepEqual(ids(sessions), ['n1']);
+        stripped((sessions.data as Record<string, unknown>[])[0]!);
+        assert.deepEqual((sessions.meta as { withheld: string[] }).withheld, ['scores', 'stress']);
+        stripped((await json('/v1/data/sleep-sessions/n1')).data as Record<string, unknown>);
+        await expectError(
+          await s.get('/v1/data/stress-burden', sleepOnly),
+          403,
+          'insufficient_scope',
+        );
+        const metrics = await json('/v1/data/daily-metrics');
+        assert.deepEqual(ids(metrics), ['sleep_optimum_s:2026-12-01']);
+        assert.ok((metrics.meta as { withheld: string[] }).withheld.includes('stress'));
+        // The profile is basics; its Daily Log definitions are not.
+        const profile = (await json('/v1/data/profile')).data as Record<string, unknown>;
+        assert.equal(profile.name, 'Ada');
+        assert.equal(profile.customLogDefinitions, null);
+
+        // Raw REST: the same rows and fields; a filter on a withheld field matches nothing.
+        const raw = await json('/v1/data/records/sleep_sessions');
+        stripped((raw.data as { payload: Record<string, unknown> }[])[0]!.payload);
+        assert.deepEqual(
+          ids(await json('/v1/data/records/sleep_sessions?filter=sleepMeanStress:gt:0')),
+          [],
+        );
+        stripped(
+          ((await json('/v1/data/records/sleep_sessions/n1')).data as Record<string, unknown>)
+            .payload as Record<string, unknown>,
+        );
+        await expectError(
+          await s.get('/v1/data/records/daily_stress_burden', sleepOnly),
+          403,
+          'insufficient_scope',
+        );
+        assert.deepEqual(ids(await json('/v1/data/records/daily_metrics')), [
+          'sleep_optimum_s:2026-12-01',
+        ]);
+
+        // The change feed, with the records (the policy change rewrote some in place: any order).
+        const changes = await json('/v1/data/changes?include=records');
+        const entries = changes.data as {
+          collection: string;
+          id: unknown;
+          record?: { payload: Record<string, unknown> };
+        }[];
+        assert.deepEqual(entries.map((c) => `${c.collection}/${String(c.id)}`).sort(), [
+          'daily_metrics/sleep_optimum_s:2026-12-01',
+          'sleep_sessions/n1',
+          'user_profile/1',
+        ]);
+        const record = entries.find((c) => c.id === 'n1')!.record!;
+        stripped(record.payload);
+        assert.ok((changes.meta as { withheld: string[] }).withheld.includes('stress'));
+
+        // Counts and what the caller is told.
+        const collections = await json('/v1/data/collections');
+        const counts = new Map(
+          (collections.data as { name: string; count: number }[]).map((c) => [c.name, c.count]),
+        );
+        assert.equal(counts.get('daily_stress_burden'), 0);
+        assert.equal(counts.get('daily_metrics'), 1);
+        assert.equal(counts.get('sleep_sessions'), 1);
+        const who = await json('/v1/whoami');
+        assert.equal((who.sharing as { mode: string }).mode, 'custom');
+        assert.deepEqual(groupsOf(who).sleep, [true, true]);
+        assert.deepEqual(groupsOf(who).stress, [true, false]);
+        assert.deepEqual(groupsOf(who).heart, [false, false]);
+        assert.deepEqual(groupsOf(who).basics, [true, true]);
+        assert.deepEqual(groupsOf(collections), groupsOf(who));
+
+        // A full reader of the same account reads the shared stress values.
+        const full = (await s.json('/v1/data/sleep-sessions')).data as Record<string, unknown>[];
+        assert.equal(full[0]!.sleepMeanStress, 37);
+        assert.equal(full[0]!.sleepScore, null);
+        assert.equal(((await s.json('/v1/data/stress-burden')).data as unknown[]).length, 1);
+
+        // MCP.
+        if (s.h.mcp) {
+          const read = (await s.h.mcp(['data:read:sleep'], 'list_sleep_sessions', {})) as {
+            rows: { id: unknown; payload: Record<string, unknown> }[];
+            withheld?: string[];
+          };
+          assert.deepEqual(
+            read.rows.map((r) => r.id),
+            ['n1'],
+          );
+          stripped(read.rows[0]!.payload);
+          assert.deepEqual(read.withheld, ['scores', 'stress']);
+          const daily = (await s.h.mcp(['data:read:sleep'], 'list_daily_metrics', {})) as {
+            rows: { id: unknown }[];
+          };
+          assert.deepEqual(
+            daily.rows.map((r) => r.id),
+            ['sleep_optimum_s:2026-12-01'],
+          );
+          await assert.rejects(s.h.mcp(['data:read:sleep'], 'list_daily_stress_burden', {}));
+          const stressNight = (await s.h.mcp(['data:read'], 'list_sleep_sessions', {})) as {
+            rows: { payload: Record<string, unknown> }[];
+          };
+          assert.equal(stressNight.rows[0]!.payload.sleepMeanStress, 37);
+        }
+      }),
+    );
+
+    it(
+      'answers 403 not_shared for a group the manifest does not share, and expires cursors',
+      withSession(async (s) => {
+        await seed(s);
+        const before = await feed(s, null);
+        const page = await s.json('/v1/data/daily-metrics?limit=1');
+        await s.h.setSharing(custom('sleep'));
+
+        await expectError(await s.get('/v1/data/stress-burden'), 403, 'not_shared');
+        await expectError(await s.get('/v1/data/records/daily_stress_burden'), 403, 'not_shared');
+        const stressKey = await s.h.token(['data:read:stress']);
+        if (stressKey) {
+          // Not shared wins over not granted.
+          await expectError(await s.get('/v1/data/stress-burden', stressKey), 403, 'not_shared');
+          // A shared group outside the scopes is not granted.
+          await expectError(
+            await s.get('/v1/data/sleep-sessions', stressKey),
+            403,
+            'insufficient_scope',
+          );
+          // Every data scope reads basics.
+          assert.equal((await s.get('/v1/data/profile', stressKey)).status, 200);
+        }
+        // The store no longer holds them: the data:read reader sees the shared rest only.
+        assert.deepEqual(ids(await s.json('/v1/data/daily-metrics')), [
+          'sleep_optimum_s:2026-12-01',
+        ]);
+        const stored = (await s.json('/v1/data/sleep-sessions')).data as Record<string, unknown>[];
+        assert.equal(stored[0]!.sleepMeanStress, null);
+        // A cursor issued before the change continues a view that no longer exists.
+        await expectError(
+          await s.get(`/v1/data/changes?cursor=${encodeURIComponent(before.nextCursor)}`),
+          410,
+          'cursor_expired',
+        );
+        await expectError(
+          await s.get(
+            `/v1/data/daily-metrics?limit=1&cursor=${encodeURIComponent(page.nextCursor as string)}`,
+          ),
+          410,
+          'cursor_expired',
+        );
+        if (s.h.mcp) {
+          await assert.rejects(s.h.mcp(['data:read'], 'list_daily_stress_burden', {}));
+        }
+      }),
+    );
+
+    it(
+      "never names a withheld group's deletion in a scoped reader's change feed",
+      withSession(async (s) => {
+        await seed(s);
+        const sleepOnly = await s.h.token(['data:read:sleep']);
+        if (!sleepOnly) return;
+        const scopedFeed = async (cursor: string | null) => {
+          const query = cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`;
+          const res = await s.get(`/v1/data/changes${query}`, sleepOnly);
+          const body = (await res.json()) as {
+            data: Record<string, unknown>[];
+            nextCursor: string;
+          };
+          assert.equal(res.status, 200, JSON.stringify(body));
+          return body;
+        };
+        const start = await scopedFeed(null);
+        const fullStart = await feed(s, null);
+        // One id per call: a server may delete the ids of one request in any order.
+        await s.h.remove('daily_metrics', ['stress_level:2026-12-01']);
+        await s.h.remove('daily_metrics', ['sleep_optimum_s:2026-12-01']);
+        await s.h.remove('daily_stress_burden', ['d1']);
+        await s.h.remove('sleep_sessions', ['n1']);
+
+        const after = await scopedFeed(start.nextCursor);
+        assert.deepEqual(
+          after.data.map((c) => [c.collection, c.id, c.op]),
+          [
+            ['daily_metrics', 'sleep_optimum_s:2026-12-01', 'delete'],
+            ['sleep_sessions', 'n1', 'delete'],
+          ],
+        );
+        const fullAfter = await feed(s, fullStart.nextCursor);
+        assert.deepEqual(
+          fullAfter.data.map((c) => c.id),
+          ['stress_level:2026-12-01', 'sleep_optimum_s:2026-12-01', 'd1', 'n1'],
+        );
+      }),
+    );
+
+    it(
+      "tells a scoped reader the deletions of the old app's rows of its groups, and no others",
+      withSession(async (s) => {
+        const stressOnly = await s.h.token(['data:read:stress']);
+        if (!stressOnly) return;
+        // Rows of the deprecated old app: an integer id, the key only in the payload.
+        await s.h.push('daily_metrics', [
+          rec(5, { isoDate: '2026-12-01', metricKey: 'stress_level', value: 3 }),
+          rec(6, { isoDate: '2026-12-01', metricKey: 'rhr', value: 50 }),
+          rec(7, { isoDate: '2026-12-01', metricKey: 'no_such_metric', value: 1 }),
+        ]);
+        const scopedFeed = async (cursor: string | null) => {
+          const query = cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`;
+          const res = await s.get(`/v1/data/changes${query}`, stressOnly);
+          const body = (await res.json()) as {
+            data: Record<string, unknown>[];
+            nextCursor: string;
+          };
+          assert.equal(res.status, 200, JSON.stringify(body));
+          return body;
+        };
+        const start = await scopedFeed(null);
+        assert.deepEqual(
+          start.data.map((c) => c.id),
+          [5],
+        );
+        const fullStart = await feed(s, null);
+        // One id per call: a server may delete the ids of one request in any order.
+        for (const id of [5, 6, 7]) await s.h.remove('daily_metrics', [id]);
+
+        // The deletion of a row reaches exactly the readers its record reached:
+        // an id that names no key tells nothing of another group's rows.
+        const after = await scopedFeed(start.nextCursor);
+        assert.deepEqual(
+          after.data.map((c) => [c.id, c.op]),
+          [[5, 'delete']],
+        );
+        const fullAfter = await feed(s, fullStart.nextCursor);
+        assert.deepEqual(
+          fullAfter.data.map((c) => [c.id, c.op]),
+          [
+            [5, 'delete'],
+            [6, 'delete'],
+            [7, 'delete'],
+          ],
+        );
+      }),
+    );
+
+    it(
+      'keeps a legacy data:read credential reading everything while all is shared',
+      withSession(async (s) => {
+        await seed(s);
+        const sessions = await s.json('/v1/data/sleep-sessions');
+        assert.equal((sessions.data as Record<string, unknown>[])[0]!.sleepMeanStress, 37);
+        assert.equal((sessions.data as Record<string, unknown>[])[0]!.sleepScore, 83);
+        assert.equal('meta' in sessions, false);
+        assert.equal(((await s.json('/v1/data/stress-burden')).data as unknown[]).length, 1);
+        assert.equal(((await s.json('/v1/data/daily-metrics')).data as unknown[]).length, 3);
+        const changes = await feed(s, null, 'include=records');
+        assert.equal(changes.data.length, 6);
+        assert.equal('meta' in changes, false);
+        const who = await s.json('/v1/whoami');
+        assert.equal((who.sharing as { mode: string }).mode, 'all');
+        assert.ok(Object.values(groupsOf(who)).every(([shared, ok]) => shared && ok));
+        if (s.h.mcp) {
+          const read = (await s.h.mcp(['data:read'], 'list_daily_stress_burden', {})) as {
+            rows: unknown[];
+            withheld?: unknown;
+          };
+          assert.equal(read.rows.length, 1);
+          assert.equal(read.withheld, undefined);
+        }
+      }),
+    );
+
+    it(
+      'treats both spellings of a Load key alike',
+      withSession(async (s) => {
+        await s.h.push('daily_metrics', [
+          metric('body_load_score', '2026-12-01', 40),
+          metric('load_score', '2026-12-02', 45),
+          metric('rhr', '2026-12-02', 50),
+        ]);
+        const scores = await s.h.token(['data:read:scores']);
+        const heart = await s.h.token(['data:read:heart']);
+        if (!scores || !heart) return;
+        const idsFor = async (token: string, path: string) => {
+          const res = await s.get(path, token);
+          const body = (await res.json()) as Record<string, unknown>;
+          assert.equal(res.status, 200, JSON.stringify(body));
+          return ids(body);
+        };
+        assert.deepEqual(
+          await idsFor(scores, '/v1/data/daily-metrics?metric=load_score&order=asc'),
+          ['body_load_score:2026-12-01', 'load_score:2026-12-02'],
+        );
+        assert.deepEqual(await idsFor(heart, '/v1/data/daily-metrics?metric=load_score'), []);
+        assert.deepEqual(await idsFor(heart, '/v1/data/daily-metrics'), ['rhr:2026-12-02']);
+        await s.h.setSharing(custom('heart'));
+        assert.deepEqual(ids(await s.json('/v1/data/daily-metrics?metric=body_load_score')), []);
+        assert.deepEqual(ids(await s.json('/v1/data/records/daily_metrics')), ['rhr:2026-12-02']);
       }),
     );
   });
@@ -1295,6 +1675,16 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
         const testEvent = events(s).at(-1)!;
         assert.equal(testEvent.event.type, 'webhook.test');
         assert.ok(signedWith(testEvent, thin.secret));
+        // An event without data is retried with webhooks:write alone.
+        const testRetried = await call(
+          s,
+          'POST',
+          `/v1/webhooks/${thin.id}/deliveries/${tested.data.id as string}/retry`,
+          writeOnly ?? full,
+        );
+        assert.equal(testRetried.status, 202, await testRetried.clone().text());
+        await w.tick();
+        assert.equal(events(s).at(-1)!.headers['webhook-id'], tested.data.id);
 
         w.respondWith(500);
         await s.h.push('activities', [rec('a1', { startedAtUtc: T0 })]);
@@ -1303,7 +1693,12 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
         const deliveryId = failed.headers['webhook-id']!;
         const retryPath = `/v1/webhooks/${thin.id}/deliveries/${deliveryId}/retry`;
         w.respondWith(200);
-        const retried = await call(s, 'POST', retryPath, writeOnly ?? full);
+        if (writeOnly) {
+          // A thin body names records by id: retrying it needs data scopes covering them.
+          await expectError(await call(s, 'POST', retryPath, writeOnly), 403, 'insufficient_scope');
+        }
+        const activityWriter = await s.h.token(['data:read:activity', 'webhooks:write']);
+        const retried = await call(s, 'POST', retryPath, activityWriter ?? full);
         assert.equal(retried.status, 202);
         await w.tick();
         const resent = events(s).at(-1)!;
@@ -1321,3 +1716,4 @@ export function runDataApiConformance(test: ConformanceTestApi, make: MakeHarnes
     );
   });
 }
+export * from './sharing-webhooks.js';

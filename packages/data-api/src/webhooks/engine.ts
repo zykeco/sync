@@ -1,7 +1,21 @@
+import {
+  accessOfManifest,
+  intersectAccess,
+  SHARE_EVERYTHING,
+  type SharingManifest,
+} from '@zykeco/sync-protocol';
+
 import { changesQuery } from '../read/changes.js';
 import { readSnapshot } from '../read/context.js';
+import { accessFingerprint } from '../read/sharing.js';
 import { numberOf, type SqlClient, type SqlRow } from '../sql.js';
-import { buildChangeDeliveries, buildResyncDelivery, newDeliveryId } from './events.js';
+import { accessCoversGroups, endpointAccess } from './endpoints.js';
+import {
+  buildChangeDeliveries,
+  buildResyncDelivery,
+  buildSharingResyncDelivery,
+  newDeliveryId,
+} from './events.js';
 import type {
   AttemptRecord,
   EndpointCursor,
@@ -87,6 +101,27 @@ export interface WebhookEngineDeps {
    */
   hold?: () => boolean | Promise<boolean>;
   /**
+   * What the owner shares with the server (the stored policy's manifest).
+   * Every body is built for the endpoint's groups intersected with it, rows
+   * and fields, and the final check before a send refuses a delivery whose
+   * `groups` it no longer shares. Read once per dispatch and once per
+   * attempt (bounded by the timeout; throwing or not answering in time
+   * holds the attempt and fails the dispatch). Default: everything.
+   */
+  sharingOf?: () => SharingManifest | Promise<SharingManifest>;
+  /**
+   * The sharing fence: true while a change of the owner's sharing policy is
+   * being enforced (Zyke Cloud: a `sync_sharing_enforcements` row). While it
+   * answers true nothing is dispatched, an attempt is put back unchanged (the
+   * check runs inside the send gate after the body was loaded, right before
+   * the send; no attempt is used up), an attempt that ends meanwhile stores
+   * its result without the response excerpt, and the routes answer `423
+   * data_deleting` to a manual retry and show no bodies. Bounded by the
+   * timeout; throwing or not answering in time counts as fenced. Raise it
+   * before `drainUser`. Default: never fenced.
+   */
+  sharingFenced?: () => boolean | Promise<boolean>;
+  /**
    * Called after the engine disabled an endpoint (the backend sends a mail),
    * outside the send gate: a slow notification never delays a purge.
    */
@@ -157,7 +192,24 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
   const rowsPerDispatch = deps.rowsPerDispatch ?? DEFAULT_ROWS_PER_DISPATCH;
   const newId = deps.newId ?? newDeliveryId;
 
-  async function dispatchEndpoint(endpoint: WebhookEndpoint): Promise<DispatchResult> {
+  /**
+   * The owner's dispatch lock: one dispatch at a time, and `drainUser` and
+   * the sharing purge wait for the one in flight.
+   */
+  let dispatchTail: Promise<unknown> = Promise.resolve();
+  function withDispatchLock<T>(fn: () => Promise<T>): Promise<T> {
+    const run = dispatchTail.then(fn, fn);
+    dispatchTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async function dispatchEndpoint(
+    endpoint: WebhookEndpoint,
+    manifest: SharingManifest,
+  ): Promise<DispatchResult> {
     const base = { endpointId: endpoint.id, deliveries: 0, hasMore: false };
     const stored = await store.getCursor(endpoint.id);
     const records = await deps.openRecords();
@@ -220,15 +272,20 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
       });
       if (d) deliveries.push(d);
     }
+    // The body's access: the endpoint's groups and what the user shares. Its
+    // feed cursors are bound to it, so a reader with the same access (a key
+    // granting the endpoint's groups) continues them.
+    const access = intersectAccess(endpointAccess(endpoint), accessOfManifest(manifest));
     deliveries.push(
       ...buildChangeDeliveries({
         endpoint,
         rows: page,
-        state: current,
+        state: { ...current, access: accessFingerprint(access) },
         from: after,
         to,
         now: t,
         newId,
+        access,
       }),
     );
     const cursor: EndpointCursor = { ...current, seq: to };
@@ -247,25 +304,85 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
       : { ...base, outcome: 'conflict' };
   }
 
-  /** Turns each enabled endpoint's new changes into deliveries. */
-  async function dispatch(): Promise<DispatchResult[]> {
-    const out: DispatchResult[] = [];
-    for (const endpoint of await store.listEndpoints()) {
-      // A disabled endpoint keeps its cursor and catches up once enabled again.
-      if (!endpoint.enabled) continue;
+  /**
+   * Turns each enabled endpoint's new changes into deliveries, under the
+   * owner's dispatch lock. Nothing while the sharing fence is up; the
+   * manifest is read after the fence, so a dispatch that misses a fence
+   * raised meanwhile is waited for by `drainUser` and cleaned up by the
+   * sharing purge.
+   */
+  function dispatch(): Promise<DispatchResult[]> {
+    return withDispatchLock(async () => {
+      if (await fencedNow()) return [];
+      const out: DispatchResult[] = [];
+      const endpoints = (await store.listEndpoints()).filter((e) => e.enabled);
+      let manifest: SharingManifest;
       try {
-        out.push(await dispatchEndpoint(endpoint));
+        manifest = await manifestNow();
       } catch (error) {
-        out.push({
-          endpointId: endpoint.id,
-          outcome: 'error',
+        return endpoints.map((e) => ({
+          endpointId: e.id,
+          outcome: 'error' as const,
           deliveries: 0,
           hasMore: false,
           error,
-        });
+        }));
       }
+      // A disabled endpoint keeps its cursor and catches up once enabled again.
+      for (const endpoint of endpoints) {
+        try {
+          out.push(await dispatchEndpoint(endpoint, manifest));
+        } catch (error) {
+          out.push({
+            endpointId: endpoint.id,
+            outcome: 'error',
+            deliveries: 0,
+            hasMore: false,
+            error,
+          });
+        }
+      }
+      return out;
+    });
+  }
+
+  /** The owner's manifest now, bounded by the timeout (throws when it fails or does not answer). */
+  async function manifestNow(): Promise<SharingManifest> {
+    if (!deps.sharingOf) return SHARE_EVERYTHING;
+    const sharingOf = deps.sharingOf;
+    let manifest: SharingManifest = SHARE_EVERYTHING;
+    const refused = await withDeadline(async () => {
+      manifest = await sharingOf();
+    }, 'sharing policy');
+    if (refused !== null) throw new Error(refused);
+    return manifest;
+  }
+
+  /** Whether the sharing fence is up, bounded: an error or no answer in time counts as fenced. */
+  async function fencedNow(): Promise<boolean> {
+    if (!deps.sharingFenced) return false;
+    const fenced = deps.sharingFenced;
+    let answer = true;
+    const refused = await withDeadline(async () => {
+      answer = await fenced();
+    }, 'sharing fence');
+    return refused !== null || answer;
+  }
+
+  /**
+   * Whether the owner still shares every group a delivery's body may carry:
+   * for a body that needs full access (`groups: null`), whether the owner
+   * shares everything (`mode: 'all'`; a `custom` manifest never passes, even
+   * one listing every group). `null`: no answer (the attempt is held).
+   */
+  async function stillShared(delivery: WebhookDelivery): Promise<boolean | null> {
+    if (!deps.sharingOf || delivery.eventType !== 'records.changed') return true;
+    if (delivery.groups !== null && delivery.groups.length === 0) return true;
+    try {
+      return accessCoversGroups(accessOfManifest(await manifestNow()), delivery.groups);
+    } catch {
+      return null;
     }
-    return out;
   }
 
   async function send(
@@ -364,9 +481,15 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
     }
     // A test is sent to a disabled endpoint too: it checks the endpoint before re-enabling.
     const disabled = !endpoint.enabled && delivery.eventType !== 'webhook.test';
-    if (disabled || (await heldNow())) {
+    // The sharing fence, after the body was loaded: put back unchanged.
+    if (disabled || (await fencedNow()) || (await heldNow())) {
       return { ok: false, result: { outcome: 'held', delivery } };
     }
+    // A body that names a group the owner no longer shares is never sent (the
+    // sharing purge deletes it; this covers a server without a fence).
+    const shared = await stillShared(delivery);
+    if (shared === null) return { ok: false, result: { outcome: 'held', delivery } };
+    if (!shared) return refuse('sharing_changed');
     // A body built while the score was shown must not go out once it is hidden
     // (the receiver gets `data.resync_required` instead).
     if (delivery.holdsScore && (await scoreHiddenNow())) return refuse('visibility_changed');
@@ -478,6 +601,10 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
         ? { ok: false, statusCode: null, error: refusedTarget, excerpt: null }
         : await send(endpoint, delivery, at);
       const attempts = delivery.attempts + 1;
+      // The result is written with the fence checked first: an attempt that
+      // ends after the fence went up keeps its status code, never the excerpt
+      // (the receiver may echo what it got).
+      const excerpt = sent.excerpt !== null && !(await fencedNow()) ? sent.excerpt : null;
       let record: AttemptRecord;
       if (sent.ok) {
         record = {
@@ -488,7 +615,7 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
             lastAttemptAt: at,
             lastStatusCode: sent.statusCode,
             lastError: null,
-            responseExcerpt: sent.excerpt,
+            responseExcerpt: excerpt,
             deliveredAt: at,
           },
           endpoint: { lastSuccessAt: at, failingSince: null },
@@ -508,7 +635,7 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
             lastAttemptAt: at,
             lastStatusCode: sent.statusCode,
             lastError: sent.error,
-            responseExcerpt: sent.excerpt,
+            responseExcerpt: excerpt,
             deliveredAt: null,
           },
           endpoint: {
@@ -548,6 +675,7 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
     // Held as a whole: selecting rows that cannot move would fill every batch.
     // Disabled endpoints' rows are left out by `dueDeliveries` for the same reason.
     if (await deps.hold?.()) return [];
+    if (await fencedNow()) return [];
     const due = await store.dueDeliveries(now(), options.limit ?? 100);
     const byEndpoint = new Map<string, WebhookDelivery[]>();
     for (const d of due) {
@@ -591,6 +719,36 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
   /** Where a new endpoint starts in the change feed: the store's head (see `initialCursor`). */
   const headCursor = async () => initialCursor(await deps.openRecords());
 
+  /**
+   * Waits until no dispatch and no attempt of this owner is in flight: takes
+   * the dispatch lock and the send gate's exclusive section, then releases
+   * both. Raise the sharing fence first: what starts afterwards finds it and
+   * does nothing. A request already sent cannot be recalled; this waits for
+   * its result (bounded by the attempt timeout).
+   */
+  const drainUser = (): Promise<void> =>
+    withDispatchLock(() => gate.exclusive(async () => undefined));
+
+  /**
+   * The sharing purge of the owner's webhook copies (see
+   * `WebhookStore.purgeForSharing`), with one `data.resync_required`
+   * (`sharing_changed`) per subscribed endpoint, built and committed under
+   * the dispatch lock and in the send gate's exclusive section. Run it after
+   * the records store was cleaned for `manifest`, while the fence is up.
+   */
+  const purgeForSharing = (input: { revision: number; manifest: SharingManifest }) =>
+    withDispatchLock(() =>
+      gate.exclusive(async () => {
+        const at = now();
+        const deliveries = (await store.listEndpoints())
+          .map((endpoint) =>
+            buildSharingResyncDelivery({ endpoint, revision: input.revision, now: at }),
+          )
+          .filter((d): d is NewDelivery => d !== null);
+        await store.purgeForSharing({ ...input, deliveries });
+      }),
+    );
+
   return {
     dispatch,
     deliverDue,
@@ -605,6 +763,15 @@ export function createWebhookEngine(deps: WebhookEngineDeps) {
     shared: <T>(fn: () => Promise<T>) => gate.shared(fn),
     /** Whether the Ready Score is hidden now (a manual retry checks it). */
     scoreHidden: scoreHiddenNow,
+    /** Whether the sharing fence is up (bounded; an error or no answer counts as up). */
+    sharingFenced: fencedNow,
+    /**
+     * The owner's manifest now (`sharingOf`, bounded; throws when it fails or
+     * does not answer in time; everything without `sharingOf`).
+     */
+    sharing: manifestNow,
+    drainUser,
+    purgeForSharing,
     headCursor,
   };
 }

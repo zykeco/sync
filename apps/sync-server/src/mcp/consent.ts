@@ -1,5 +1,7 @@
-import { html } from 'hono/html';
+import { html, raw } from 'hono/html';
 import type { HtmlEscapedString } from 'hono/utils/html';
+
+import type { ConsentGroupOption } from './scopes.js';
 
 export interface ConsentViewModel {
   clientId: string;
@@ -10,7 +12,21 @@ export interface ConsentViewModel {
   scope: string;
   clientName: string | null;
   error: string | null;
+  /** The groups the owner can grant, in display order (`consentGroups`). */
+  groups: readonly ConsentGroupOption[];
 }
+
+const GROUP_LABELS: Record<ConsentGroupOption['id'], string> = {
+  scores: 'Scores (Ready Score, Sleep Score, Load)',
+  heart: 'Heart (resting heart rate, HRV, VO2max)',
+  heart_rate_minute: 'Heart rate per minute',
+  sleep: 'Sleep',
+  stress: 'Stress',
+  activity: 'Activities and steps',
+  body: 'Body (measurements, temperature, SpO2)',
+  logs: 'Daily Log',
+  assessment: 'Weekly Assessment',
+};
 
 const STYLE = `
   :root { color-scheme: light dark; }
@@ -50,6 +66,13 @@ const STYLE = `
   }
   button:hover { background: #1d4ed8; }
   .err { color: #b91c1c; font-size: 0.875rem; margin-top: 0.5rem; }
+  fieldset { border: 0; padding: 0; margin: 1.5rem 0 0 0; }
+  legend { font-weight: 600; margin-bottom: 0.5rem; padding: 0; }
+  .group { display: flex; gap: 0.5rem; align-items: flex-start; font-weight: 400; margin-bottom: 0.375rem; }
+  .group input { margin-top: 0.3rem; }
+  .group.off { color: #888; }
+  .note { font-size: 0.8125rem; color: #666; margin: 0.5rem 0 0 0; }
+  @media (prefers-color-scheme: dark) { .note { color: #aaa; } }
 `;
 
 /**
@@ -60,6 +83,22 @@ export function renderConsent(
   vm: ConsentViewModel,
 ): HtmlEscapedString | Promise<HtmlEscapedString> {
   const errBlock = vm.error ? html`<p class="err">${vm.error}</p>` : html``;
+  const anyShared = vm.groups.some((g) => g.shared);
+  const rows = vm.groups.map(
+    (g) => html`
+      <label class="group${g.shared ? '' : ' off'}">
+        <input
+          type="checkbox"
+          name="groups"
+          value="${g.id}"
+          ${g.checked && g.shared ? raw('checked') : ''}
+          ${g.shared ? '' : raw('disabled')}
+        />
+        <span>${GROUP_LABELS[g.id]}${g.shared ? '' : ' (not shared with this server)'}</span>
+      </label>
+    `,
+  );
+  const allShared = vm.groups.length > 0 && vm.groups.every((g) => g.shared);
   return html`<!doctype html>
     <html lang="en">
       <head>
@@ -96,7 +135,32 @@ export function renderConsent(
             <input type="hidden" name="code_challenge" value="${vm.codeChallenge}" />
             <input type="hidden" name="code_challenge_method" value="${vm.codeChallengeMethod}" />
             <input type="hidden" name="scope" value="${vm.scope}" />
-            <button type="submit">Authorize</button>
+            <fieldset>
+              <legend>What this client may read</legend>
+              ${rows}
+              <p class="note">
+                Always included: your units, time zones and profile settings, which a client needs
+                to read any of your data correctly.
+              </p>
+              ${vm.groups.some((g) => !g.shared)
+                ? html`<p class="note">
+                    Groups you do not share with this server are not stored on it, so no client can
+                    read them. You choose what you share in the Zyke app.
+                  </p>`
+                : ''}
+              ${allShared
+                ? html`<p class="note">
+                    With every group checked, this client may also read groups that Zyke adds later.
+                    Uncheck one to allow exactly the groups you checked.
+                  </p>`
+                : ''}
+            </fieldset>
+            ${anyShared
+              ? html`<button type="submit">Authorize</button>`
+              : html`<p class="err">
+                  You do not share any of these groups with this server, so there is nothing a
+                  client could read. Choose what you share in the Zyke app.
+                </p>`}
             ${errBlock}
           </form>
         </main>

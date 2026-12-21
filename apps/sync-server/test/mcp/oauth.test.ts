@@ -190,6 +190,7 @@ describe('grantAuthorizationCode', () => {
       redirectUri: REDIRECT,
       codeChallenge: challenge,
       codeChallengeMethod: 'S256',
+      scopes: null,
     });
     return { store, code, verifier, clientId: c.clientId };
   }

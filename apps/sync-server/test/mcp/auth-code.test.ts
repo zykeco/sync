@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 
+import { OPTIONAL_SHARING_GROUPS } from '@zykeco/sync-protocol';
+
 import { callMcp, startTestApp, type TestContext } from '../helpers.js';
 
 function b64url(buf: Buffer): string {
@@ -30,11 +32,18 @@ async function registerClient(
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
-async function submitConsent(url: string, fields: Record<string, string>): Promise<Response> {
+/** Every group checked, as the consent page pre-checks them without a requested scope. */
+const ALL_GROUPS = OPTIONAL_SHARING_GROUPS.map((g): [string, string] => ['groups', g]);
+
+async function submitConsent(
+  url: string,
+  fields: Record<string, string>,
+  groups: [string, string][] = ALL_GROUPS,
+): Promise<Response> {
   return fetch(`${url}/mcp/authorize`, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(fields).toString(),
+    body: new URLSearchParams([...Object.entries(fields), ...groups]).toString(),
     redirect: 'manual',
   });
 }

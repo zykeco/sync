@@ -33,8 +33,24 @@ describe('cursors', () => {
     assert.deepEqual(decodeListCursor(raw, 'daily-metrics', 'desc', 3), {
       epoch: 7,
       scoreHidden: true,
+      access: '*',
       keys: ['2026-12-01', 'rhr', 5],
     });
+  });
+
+  it('carry a restricted sharing access, and only a restricted one', () => {
+    const scoped = { ...SHOWN, access: 'basics.sleep' };
+    const raw = encodeListCursor('daily-metrics', scoped, 'desc', ['a', 1]);
+    assert.equal(decodeListCursor(raw, 'daily-metrics', 'desc', 2).access, 'basics.sleep');
+    const full = encodeListCursor('daily-metrics', { ...SHOWN, access: '*' }, 'desc', ['a', 1]);
+    // Full access writes no field: the cursor is exactly the one issued before sharing existed.
+    assert.equal(full, encodeListCursor('daily-metrics', SHOWN, 'desc', ['a', 1]));
+    assert.equal(decodeFeedCursor(encodeFeedCursor(scoped, 3)).access, 'basics.sleep');
+    const forged = Buffer.from(
+      JSON.stringify({ t: 'feed', e: 7, h: 0, a: 5, s: 1 }),
+      'utf8',
+    ).toString('base64url');
+    assert.throws(() => decodeFeedCursor(forged), /invalid cursor/);
   });
 
   it('refuse another resource, order, key count or garbage', () => {
@@ -64,9 +80,14 @@ describe('cursors', () => {
     ]);
   });
 
-  it('expire on another epoch or another score visibility', () => {
+  it('expire on another epoch, score visibility or sharing access', () => {
     assert.doesNotThrow(() => assertCursorState(SHOWN, { ...SHOWN }));
-    for (const current of [HIDDEN, { epoch: 8, scoreHidden: false }]) {
+    assert.doesNotThrow(() => assertCursorState(SHOWN, { ...SHOWN, access: '*' }));
+    for (const current of [
+      HIDDEN,
+      { epoch: 8, scoreHidden: false },
+      { ...SHOWN, access: 'basics.sleep' },
+    ]) {
       assert.throws(
         () => assertCursorState(SHOWN, current),
         (e: unknown) => e instanceof ApiError && e.status === 410 && e.code === 'cursor_expired',
@@ -78,6 +99,7 @@ describe('cursors', () => {
     assert.deepEqual(decodeFeedCursor(encodeFeedCursor(HIDDEN, 42)), {
       epoch: 7,
       scoreHidden: true,
+      access: '*',
       seq: 42,
     });
   });

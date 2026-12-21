@@ -1,31 +1,49 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
+import type { Scope } from '@zykeco/data-api';
+
 import type { McpEnv } from '../env.js';
 
 import type { AuthStore } from './auth-store.js';
+import { normalizeScopes, parseScopeParam, scopeParamOf } from './scopes.js';
 
 export interface TokenIssueResult {
   accessToken: string;
   expiresIn: number;
   /** Present only when refresh tokens are enabled (authorization_code grant). */
   refreshToken?: string;
+  /** The OAuth `scope` of the token response (`data:read` for full access). */
+  scope: string;
 }
 
+/** `scopes`: what the token may read; null = everything (no scope claim). */
 export type TokenVerifyResult =
-  | { ok: true; expiresAt: number }
+  | { ok: true; expiresAt: number; scopes: Scope[] | null }
   | { ok: false; reason: 'malformed' | 'bad_signature' | 'expired' };
 
 export type RefreshVerifyResult =
-  | { ok: true; clientId: string; absoluteMaxAt: number }
+  | { ok: true; clientId: string; absoluteMaxAt: number; scopes: Scope[] | null }
   | { ok: false; reason: 'malformed' | 'bad_signature' | 'expired' | 'wrong_type' };
 
 const PAYLOAD_RANDOM_BYTES = 16;
 const PAYLOAD_EXPIRY_BYTES = 8;
 const PAYLOAD_BYTES = PAYLOAD_RANDOM_BYTES + PAYLOAD_EXPIRY_BYTES;
+/** Upper bound of a scope claim (every data scope fits several times over). */
+const SCOPE_CLAIM_MAX_BYTES = 512;
 const SIG_HEX_LEN = 64; // sha256 hex = 64 chars
 
 function sign(payload: Buffer, secret: string): string {
   return createHmac('sha256', secret).update(payload).digest('hex');
+}
+
+/**
+ * The scope claim of a scoped token. A scoped token never becomes a full one:
+ * a list that names no data scope throws (an absent claim means full access).
+ */
+function grantedScopes(scopes: readonly Scope[]): Scope[] {
+  const granted = normalizeScopes(scopes);
+  if (granted.length === 0) throw new Error('a scoped MCP token needs at least one data scope');
+  return granted;
 }
 
 function b64urlEncode(buf: Buffer): string {
@@ -45,19 +63,30 @@ function b64urlDecode(s: string): Buffer | null {
  * Issue an opaque, HMAC-signed bearer token.
  *
  * Token layout: `${b64url(payload)}.${hex(hmac_sha256(payload, secret))}`
- * where `payload = random(16) || expiryUnixSeconds(uint64BE)`.
+ * where `payload = random(16) || expiryUnixSeconds(uint64BE) || scopeClaim`.
+ * The scope claim is the connection's scopes, space separated (UTF-8), and is
+ * absent for full access: a 24-byte payload (every token issued before scopes
+ * existed) reads everything.
  *
  * Stateless — verification needs only the signing secret.
  */
-export function issueToken(env: McpEnv, nowMs: number = Date.now()): TokenIssueResult {
+export function issueToken(
+  env: McpEnv,
+  nowMs: number = Date.now(),
+  scopes: readonly Scope[] | null = null,
+): TokenIssueResult {
   const expiresAt = Math.floor(nowMs / 1000) + env.tokenTtlSeconds;
-  const payload = Buffer.alloc(PAYLOAD_BYTES);
+  const granted = scopes === null ? null : grantedScopes(scopes);
+  const claim = granted === null ? Buffer.alloc(0) : Buffer.from(granted.join(' '), 'utf8');
+  const payload = Buffer.alloc(PAYLOAD_BYTES + claim.length);
   randomBytes(PAYLOAD_RANDOM_BYTES).copy(payload, 0);
   payload.writeBigUInt64BE(BigInt(expiresAt), PAYLOAD_RANDOM_BYTES);
+  claim.copy(payload, PAYLOAD_BYTES);
   const sig = sign(payload, env.tokenSecret);
   return {
     accessToken: `${b64urlEncode(payload)}.${sig}`,
     expiresIn: env.tokenTtlSeconds,
+    scope: scopeParamOf(granted),
   };
 }
 
@@ -73,7 +102,10 @@ export function verifyToken(
   if (sigHex.length !== SIG_HEX_LEN) return { ok: false, reason: 'malformed' };
 
   const payload = b64urlDecode(payloadB64);
-  if (!payload || payload.length !== PAYLOAD_BYTES) return { ok: false, reason: 'malformed' };
+  if (!payload || payload.length < PAYLOAD_BYTES) return { ok: false, reason: 'malformed' };
+  if (payload.length > PAYLOAD_BYTES + SCOPE_CLAIM_MAX_BYTES) {
+    return { ok: false, reason: 'malformed' };
+  }
 
   const expectedSigHex = sign(payload, env.tokenSecret);
   const a = Buffer.from(sigHex, 'hex');
@@ -82,11 +114,17 @@ export function verifyToken(
     return { ok: false, reason: 'bad_signature' };
   }
 
+  let scopes: Scope[] | null = null;
+  if (payload.length > PAYLOAD_BYTES) {
+    scopes = parseScopeParam(payload.subarray(PAYLOAD_BYTES).toString('utf8'));
+    if (scopes === null) return { ok: false, reason: 'malformed' };
+  }
+
   const expiresAt = Number(payload.readBigUInt64BE(PAYLOAD_RANDOM_BYTES));
   if (Math.floor(nowMs / 1000) >= expiresAt) {
     return { ok: false, reason: 'expired' };
   }
-  return { ok: true, expiresAt };
+  return { ok: true, expiresAt, scopes };
 }
 
 interface RefreshPayload {
@@ -96,6 +134,8 @@ interface RefreshPayload {
   jti: string;
   exp: number;
   max: number;
+  /** The connection's scopes, space separated; absent = full access. */
+  scope?: string;
 }
 
 /**
@@ -119,6 +159,7 @@ export function issueRefreshToken(
   clientId: string,
   nowMs: number = Date.now(),
   absoluteMaxAt?: number,
+  scopes: readonly Scope[] | null = null,
 ): string {
   const nowSec = Math.floor(nowMs / 1000);
   const max = absoluteMaxAt ?? nowSec + env.refreshMaxTtlSeconds;
@@ -130,6 +171,7 @@ export function issueRefreshToken(
     jti: randomBytes(12).toString('base64url'),
     exp,
     max,
+    ...(scopes === null ? {} : { scope: grantedScopes(scopes).join(' ') }),
   };
   const b64 = b64urlEncode(Buffer.from(JSON.stringify(payload)));
   const sig = sign(Buffer.from(b64), env.tokenSecret);
@@ -171,15 +213,21 @@ export function verifyRefreshToken(
     typeof payload.jti !== 'string' ||
     payload.jti.length === 0 ||
     typeof payload.exp !== 'number' ||
-    typeof payload.max !== 'number'
+    typeof payload.max !== 'number' ||
+    (payload.scope !== undefined && typeof payload.scope !== 'string')
   ) {
     return { ok: false, reason: 'malformed' };
+  }
+  let scopes: Scope[] | null = null;
+  if (payload.scope !== undefined) {
+    scopes = parseScopeParam(payload.scope);
+    if (scopes === null) return { ok: false, reason: 'malformed' };
   }
 
   if (Math.floor(nowMs / 1000) >= payload.exp) {
     return { ok: false, reason: 'expired' };
   }
-  return { ok: true, clientId: payload.cid, absoluteMaxAt: payload.max };
+  return { ok: true, clientId: payload.cid, absoluteMaxAt: payload.max, scopes };
 }
 
 export interface ClientCredentialsRequest {
@@ -194,7 +242,8 @@ export type GrantResult =
 
 /**
  * Validate a client_credentials grant request against the configured MCP env
- * + the read secret. Returns the access token on success.
+ * + the read secret. Returns the access token on success. Full access: the
+ * caller holds the owner's own read secret.
  */
 export function grantClientCredentials(
   req: ClientCredentialsRequest,
@@ -299,9 +348,10 @@ export function grantAuthorizationCode(
     return { ok: false, status: 400, error: 'invalid_grant', description: 'pkce mismatch' };
   }
 
-  const token = issueToken(env, nowMs);
+  // The token carries the groups the owner approved on the consent page.
+  const token = issueToken(env, nowMs, rec.scopes);
   if (env.refreshEnabled) {
-    token.refreshToken = issueRefreshToken(env, rec.clientId, nowMs);
+    token.refreshToken = issueRefreshToken(env, rec.clientId, nowMs, undefined, rec.scopes);
   }
   return { ok: true, token };
 }
@@ -354,7 +404,8 @@ export function grantRefreshToken(
     return { ok: false, status: 400, error: 'invalid_grant', description: 'client_id mismatch' };
   }
 
-  const token = issueToken(env, nowMs);
-  token.refreshToken = issueRefreshToken(env, v.clientId, nowMs, v.absoluteMaxAt);
+  // A refresh keeps the connection's scopes.
+  const token = issueToken(env, nowMs, v.scopes);
+  token.refreshToken = issueRefreshToken(env, v.clientId, nowMs, v.absoluteMaxAt, v.scopes);
   return { ok: true, token };
 }

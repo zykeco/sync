@@ -1,10 +1,12 @@
 import { Value } from '@sinclair/typebox/value';
 import type { TSchema } from '@sinclair/typebox';
-import { isMcpRead } from '@zykeco/data-api';
+import { isMcpRead, mcpToolVisible, renderSharingInstructions } from '@zykeco/data-api';
 import {
   hasUserPreferences,
   renderPreferenceInstructions,
   withoutHiddenScores,
+  type GroupAccess,
+  type SharingManifest,
 } from '@zykeco/sync-protocol';
 
 import type { PreferencesResolver } from './preferences.js';
@@ -77,6 +79,13 @@ export interface McpServerOptions {
    * existed.
    */
   preferences?: PreferencesResolver;
+  /**
+   * The connection's data sharing: the stored manifest and its effective
+   * access (manifest intersected with the token's scopes). `tools/list` leaves
+   * out the tools it cannot read any group of, and `initialize` says what it
+   * cannot read. Absent: everything (tests, embedders).
+   */
+  sharing?: { manifest: SharingManifest; access: GroupAccess };
 }
 
 export function createMcpServer(
@@ -84,7 +93,8 @@ export function createMcpServer(
   options: McpServerOptions = {},
 ): McpServer {
   const toolMap = new Map(tools.map((t) => [t.name, t]));
-  const { preferences } = options;
+  const { preferences, sharing } = options;
+  const listed = sharing ? tools.filter((t) => mcpToolVisible(t.name, sharing.access)) : tools;
 
   async function dispatch(req: JsonRpcRequest): Promise<JsonRpcResponse> {
     const id = req.id ?? null;
@@ -96,7 +106,12 @@ export function createMcpServer(
         // below is the load-bearing mechanism and this is belt-and-braces —
         // don't "optimize away" the per-call block on the strength of this one.
         const prefs = await preferences?.load();
-        const instructions = prefs ? renderPreferenceInstructions(prefs) : '';
+        const instructions = [
+          prefs ? renderPreferenceInstructions(prefs) : '',
+          sharing ? (renderSharingInstructions(sharing.manifest, sharing.access) ?? '') : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
         return successResponse(id, {
           protocolVersion: MCP_PROTOCOL_VERSION,
           capabilities: { tools: { listChanged: false } },
@@ -109,7 +124,7 @@ export function createMcpServer(
         return successResponse(id, {});
       case 'tools/list':
         return successResponse(id, {
-          tools: tools.map((t) => ({
+          tools: listed.map((t) => ({
             name: t.name,
             description: t.description,
             inputSchema: t.inputSchema,
@@ -186,7 +201,7 @@ export function createMcpServer(
   }
 
   return {
-    listToolNames: () => tools.map((t) => t.name),
+    listToolNames: () => listed.map((t) => t.name),
     async handle(raw: unknown): Promise<JsonRpcResponse> {
       if (!raw || typeof raw !== 'object') {
         return errorResponse(null, ERR_PARSE, 'request must be a JSON object');

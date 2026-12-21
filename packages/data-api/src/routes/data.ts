@@ -1,4 +1,6 @@
 import { Type, type TSchema } from '@sinclair/typebox';
+import { collectionGroup } from '@zykeco/server-core';
+import { SHARE_EVERYTHING, type SharingGroup, type SharingManifest } from '@zykeco/sync-protocol';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 
 import { ApiError, badRequest, notFound } from '../errors.js';
@@ -8,8 +10,20 @@ import { getResource, listResource, MAX_LIMIT, type ListParams } from '../read/l
 import { readPreferences, readProfile } from '../read/profile.js';
 import { getRawRecord, listRawRecords, MAX_RAW_FILTERS } from '../read/raw.js';
 import { LIST_RESOURCES } from '../read/resources.js';
+import {
+  assertCollectionReadable,
+  assertGroupReadable,
+  readAccessOf,
+  type ReadAccess,
+} from '../read/sharing.js';
 import * as S from '../schemas/index.js';
-import type { Authorize, Principal, Scope, ServerKind } from '../scopes.js';
+import {
+  sharingSummary,
+  type Authorize,
+  type Principal,
+  type Scope,
+  type ServerKind,
+} from '../scopes.js';
 import type { SqlClient } from '../sql.js';
 import { buildOpenApiDocument } from '../openapi.js';
 
@@ -20,6 +34,14 @@ export interface DataRoutesDeps<P extends Principal = Principal> {
   authorize: Authorize<P>;
   /** The caller's records store (a libsql `Client`, e.g. `db.$client`). */
   openStore: (c: Context, principal: P) => SqlClient | Promise<SqlClient>;
+  /**
+   * The user's sharing manifest, as the server stores it (default: everything
+   * shared). Every read answers under the manifest intersected with the
+   * caller's scopes: rows of withheld groups are not read, their embedded
+   * fields are null, and a typed resource of a withheld group answers `403
+   * not_shared` (not shared) or `403 insufficient_scope` (not granted).
+   */
+  sharingOf?: (c: Context, principal: P) => SharingManifest | Promise<SharingManifest>;
   /**
    * Middleware run after authorization and before every `/v1/data/*` handler
    * (the backend's deletion and cold storage gates). The principal is in
@@ -60,6 +82,8 @@ export interface DataRoute {
   tag: string;
   /** The scope the route needs; `null`: any valid credential; `'public'`: no credential. */
   scope: Scope | null | 'public';
+  /** The sharing group the route reads as a whole: `403 not_shared` or `403 insufficient_scope` when withheld. */
+  group?: SharingGroup;
   query: readonly QueryParam[];
   pathParams?: readonly { name: string; description: string }[];
   response: TSchema;
@@ -72,6 +96,8 @@ export interface RouteInput {
   store: () => Promise<SqlClient>;
   query: Record<string, string | number | string[] | undefined>;
   principal: Principal | null;
+  /** What this request may read (the user's sharing and the caller's scopes). */
+  access: ReadAccess;
 }
 
 const LIMIT: QueryParam = {
@@ -306,23 +332,29 @@ export function dataRouteTable(): DataRoute[] {
       tag: 'Data',
       scope: 'data:read',
       query: [],
-      response: S.Single(Type.Array(S.CollectionInfo)),
-      handler: async ({ store }) => ({ data: await listCollections(await store()) }),
+      response: S.CollectionsPage,
+      handler: async ({ store, access, principal }) => ({
+        data: await listCollections(await store(), access.effective),
+        sharing: sharingSummary(access.manifest, principal?.scopes ?? []),
+      }),
     },
   ];
 
   for (const def of LIST_RESOURCES) {
     const docs = RESOURCE_DOCS.get(def.name);
     if (!docs) throw new Error(`no docs for ${def.name}`);
+    const group = collectionGroup(def.collection);
     routes.push({
       path: `/v1/data/${def.name}`,
       summary: docs.summary,
       ...(docs.description ? { description: docs.description } : {}),
       tag: 'Data',
       scope: 'data:read',
+      ...(group ? { group } : {}),
       query: [...docs.query, ORDER, LIMIT, CURSOR],
       response: S.Page(docs.schema, docs.extra),
-      handler: async ({ store, query }) => listResource(await store(), def, listParamsOf(query)),
+      handler: async ({ store, query, access }) =>
+        listResource(await store(), def, listParamsOf(query), access.effective),
     });
     if (def.byId) {
       routes.push({
@@ -330,11 +362,12 @@ export function dataRouteTable(): DataRoute[] {
         summary: `One of ${docs.summary.toLowerCase()}`,
         tag: 'Data',
         scope: 'data:read',
+        ...(group ? { group } : {}),
         query: [],
         pathParams: ID_PARAM,
         response: S.Single(docs.schema),
-        handler: async ({ store, c }) => ({
-          data: await getResource(await store(), def, c.req.param('id') ?? ''),
+        handler: async ({ store, c, access }) => ({
+          data: await getResource(await store(), def, c.req.param('id') ?? '', access.effective),
         }),
       });
     }
@@ -347,8 +380,11 @@ export function dataRouteTable(): DataRoute[] {
       tag: 'Data',
       scope: 'data:read',
       query: [],
+      group: 'basics',
       response: S.Single(Type.Union([S.Profile, Type.Null()])),
-      handler: async ({ store }) => ({ data: await readProfile(await store()) }),
+      handler: async ({ store, access }) => ({
+        data: await readProfile(await store(), access.effective),
+      }),
     },
     {
       path: '/v1/data/preferences',
@@ -356,6 +392,7 @@ export function dataRouteTable(): DataRoute[] {
       tag: 'Data',
       scope: 'data:read',
       query: [],
+      group: 'basics',
       response: S.Single(S.Preferences),
       handler: async ({ store }) => ({ data: await readPreferences(await store()) }),
     },
@@ -363,7 +400,7 @@ export function dataRouteTable(): DataRoute[] {
       path: '/v1/data/records/:collection',
       summary: 'Raw records of a collection',
       description:
-        'Records as the app stored them, ordered by id. Experimental: the payloads follow the app and may change with it.',
+        'Records as the app stored them, ordered by id. Experimental: the payloads follow the app and may change with it. A collection of one sharing group the caller may not read answers 403 not_shared or insufficient_scope; the metric collections leave out the records of withheld groups and name them in `meta.withheld`.',
       tag: 'Raw records',
       scope: 'data:read',
       experimental: true,
@@ -380,13 +417,21 @@ export function dataRouteTable(): DataRoute[] {
         CURSOR,
       ],
       response: S.Page(S.RawRecord),
-      handler: async ({ store, query, c }) =>
-        listRawRecords(await store(), c.req.param('collection') ?? '', {
-          filter: query.filter as string[] | undefined,
-          limit: query.limit as number | undefined,
-          order: query.order as 'asc' | 'desc' | undefined,
-          cursor: query.cursor as string | undefined,
-        }),
+      handler: async ({ store, query, c, access }) => {
+        const collection = c.req.param('collection') ?? '';
+        assertCollectionReadable(collection, access);
+        return listRawRecords(
+          await store(),
+          collection,
+          {
+            filter: query.filter as string[] | undefined,
+            limit: query.limit as number | undefined,
+            order: query.order as 'asc' | 'desc' | undefined,
+            cursor: query.cursor as string | undefined,
+          },
+          access.effective,
+        );
+      },
     },
     {
       path: '/v1/data/records/:collection/:id',
@@ -397,19 +442,24 @@ export function dataRouteTable(): DataRoute[] {
       pathParams: [{ name: 'collection', description: 'A synced collection' }, ...ID_PARAM],
       query: [],
       response: S.Single(S.RawRecord),
-      handler: async ({ store, c }) => ({
-        data: await getRawRecord(
-          await store(),
-          c.req.param('collection') ?? '',
-          c.req.param('id') ?? '',
-        ),
-      }),
+      handler: async ({ store, c, access }) => {
+        const collection = c.req.param('collection') ?? '';
+        assertCollectionReadable(collection, access);
+        return {
+          data: await getRawRecord(
+            await store(),
+            collection,
+            c.req.param('id') ?? '',
+            access.effective,
+          ),
+        };
+      },
     },
     {
       path: '/v1/data/changes',
       summary: 'The change feed',
       description:
-        'Every record that changed after the cursor, in change order. The feed promises the latest state, not every step: changes between two reads are coalesced, so treat an entry as "this key changed". 410 cursor_expired: read everything again without a cursor.',
+        'Every record that changed after the cursor, in change order. The feed promises the latest state, not every step: changes between two reads are coalesced, so treat an entry as "this key changed". Records and deletions of groups the caller may not read are left out (`meta.withheld` names those groups). 410 cursor_expired: read everything again without a cursor.',
       tag: 'Changes',
       scope: 'data:read',
       query: [
@@ -428,13 +478,17 @@ export function dataRouteTable(): DataRoute[] {
         LIMIT,
       ],
       response: S.ChangesPage,
-      handler: async ({ store, query }) =>
-        readChanges(await store(), {
-          cursor: query.cursor as string | undefined,
-          collections: query.collections as string[] | undefined,
-          include: query.include as string[] | undefined,
-          limit: query.limit as number | undefined,
-        }),
+      handler: async ({ store, query, access }) =>
+        readChanges(
+          await store(),
+          {
+            cursor: query.cursor as string | undefined,
+            collections: query.collections as string[] | undefined,
+            include: query.include as string[] | undefined,
+            limit: query.limit as number | undefined,
+          },
+          access.effective,
+        ),
     },
   );
   return routes;
@@ -531,13 +585,17 @@ export function createDataRoutes<P extends Principal>(deps: DataRoutesDeps<P>) {
     ),
   );
 
-  app.get('/v1/whoami', authorize(null), (c) => {
+  const manifestOf = async (c: Context, principal: P): Promise<SharingManifest> =>
+    deps.sharingOf ? await deps.sharingOf(c, principal) : SHARE_EVERYTHING;
+
+  app.get('/v1/whoami', authorize(null), async (c) => {
     const principal = c.get(PRINCIPAL_KEY);
     return c.json(
       {
         server: deps.server,
         scopes: [...principal.scopes],
         ...(principal.keyId !== undefined ? { keyId: principal.keyId } : {}),
+        sharing: sharingSummary(await manifestOf(c, principal), principal.scopes),
       },
       200,
       NO_STORE,
@@ -552,9 +610,14 @@ export function createDataRoutes<P extends Principal>(deps: DataRoutesDeps<P>) {
       try {
         const query = parseQuery(c, route.query);
         const principal = c.get(PRINCIPAL_KEY);
+        const access = readAccessOf(await manifestOf(c, principal), principal.scopes);
+        if (!access) {
+          throw new ApiError(403, 'insufficient_scope', 'this endpoint needs a data:read scope');
+        }
+        if (route.group) assertGroupReadable(route.group, access);
         let opened: Promise<SqlClient> | null = null;
         const store = () => (opened ??= Promise.resolve(deps.openStore(c, principal)));
-        const body = await route.handler({ c, store, query, principal });
+        const body = await route.handler({ c, store, query, principal, access });
         return c.json(body as object, 200, NO_STORE);
       } catch (err) {
         if (err instanceof ApiError) return errorAnswer(c, err);

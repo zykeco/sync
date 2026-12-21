@@ -1,13 +1,24 @@
-import { hasUserPreferences, type UserPreferences } from '@zykeco/sync-protocol';
+import {
+  FULL_ACCESS,
+  hasUserPreferences,
+  type GroupAccess,
+  type UserPreferences,
+} from '@zykeco/sync-protocol';
 
 import type { SqlClient } from '../sql.js';
 import { readInContext, readSnapshot } from './context.js';
 import { recordOf } from './records.js';
 import { presentProfile } from './resources.js';
 
-/** The user profile in its typed shape, or null when none was synced. */
-export async function readProfile(client: SqlClient): Promise<Record<string, unknown> | null> {
-  const { ctx } = await readSnapshot(client, []);
+/**
+ * The user profile in its typed shape, or null when none was synced. Fields of
+ * groups `access` withholds (the Daily Log definitions without `logs`) are null.
+ */
+export async function readProfile(
+  client: SqlClient,
+  access: GroupAccess = FULL_ACCESS,
+): Promise<Record<string, unknown> | null> {
+  const { ctx } = await readSnapshot(client, [], { access });
   return ctx.profile ? presentProfile(recordOf(ctx.profile)) : null;
 }
 

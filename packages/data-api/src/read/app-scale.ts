@@ -21,7 +21,7 @@ import { canonicalMetricKey } from './metric-keys.js';
 
 type Row = Record<string, unknown>;
 
-const TEN_TIMES_DAILY_METRICS: ReadonlySet<string> = new Set([
+export const TEN_TIMES_DAILY_METRICS: ReadonlySet<string> = new Set([
   'ready_score',
   'load_score',
   'load_target',

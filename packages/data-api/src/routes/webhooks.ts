@@ -1,18 +1,27 @@
 import { Type, type TSchema } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
+import {
+  accessOfManifest,
+  intersectAccess,
+  SHARING_GROUPS,
+  type GroupAccess,
+} from '@zykeco/sync-protocol';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { MAX_LIMIT } from '../read/list.js';
 import * as S from '../schemas/index.js';
-import type { Authorize, Principal, Scope } from '../scopes.js';
+import { accessOfScopes, type Authorize, type Principal, type Scope } from '../scopes.js';
 import type { WebhookEngine } from '../webhooks/engine.js';
 import {
+  accessCoversGroups,
   applyEndpointPatch,
   changeNeedsDataRead,
   newEndpointId,
   newWebhookEndpoint,
   rotateEndpointSecret,
+  scopesCoverEndpoint,
+  scopesCoverGroups,
   type EndpointPatch,
   type NewEndpointInput,
 } from '../webhooks/endpoints.js';
@@ -105,6 +114,71 @@ export interface WebhookRoute {
   errors: readonly number[];
 }
 
+// The webhook schemas with the sharing fields. Built here from the shared
+// ones so the route table (and so the OpenAPI document) carries them.
+const GroupName = Type.Union(
+  SHARING_GROUPS.map((g) => Type.Literal(g)),
+  { description: 'A data group (see `sharing` of `/v1/whoami`)' },
+);
+
+const EndpointGroups = Type.Union([
+  Type.Array(GroupName, {
+    minItems: 1,
+    description:
+      'Only data of these groups, rows and embedded fields; null: every group of its collections, embedded groups included. With `includeRecords`, creating or changing it needs data scopes covering every group (`data:read` covers all). The change feed cursors in its events continue for a reader with the same access: a key whose scopes grant these groups (null: `data:read`), on what the user shares',
+  }),
+  Type.Null(),
+]);
+
+const WebhookEndpointView = Type.Object({
+  ...S.WebhookEndpoint.properties,
+  groups: EndpointGroups,
+});
+
+const CreatedWebhookEndpointView = Type.Object({
+  ...WebhookEndpointView.properties,
+  secret: Type.String({
+    description: 'The signing secret (`whsec_…`), shown only in this answer',
+  }),
+});
+
+const WebhookDeliveryView = Type.Object({
+  ...S.WebhookDelivery.properties,
+  groups: Type.Union([
+    Type.Array(GroupName, {
+      description:
+        'The data groups the body may contain, ids included; empty for an event without data. The body and the response excerpt are shown only with data scopes covering them, on what the user shares now',
+    }),
+    Type.Null({
+      description:
+        'The body needs full access (a row in it names no group): shown and retried only with `data:read`, and shown and sent only while the user shares everything',
+    }),
+  ]),
+  body: Type.Union([
+    Type.Unknown({
+      description:
+        'The event sent (see the `webhooks` section); only with data scopes covering `groups`, null once purged (7 days, a wipe, a sharing change or a configuration change)',
+    }),
+    Type.Null(),
+  ]),
+  responseExcerpt: Type.Union([
+    Type.String({
+      description: 'Up to 4 KiB of the last response; only with data scopes covering `groups`',
+    }),
+    Type.Null(),
+  ]),
+});
+
+const CreateWebhookBodyWithGroups = Type.Object(
+  { ...S.CreateWebhookBody.properties, groups: Type.Optional(EndpointGroups) },
+  { additionalProperties: false },
+);
+
+const PatchWebhookBodyWithGroups = Type.Object(
+  { ...S.PatchWebhookBody.properties, groups: Type.Optional(EndpointGroups) },
+  { additionalProperties: false },
+);
+
 const ID = { name: 'id', description: 'The endpoint id' };
 const DELIVERY_ID = { name: 'deliveryId', description: 'The delivery id (the `webhook-id`)' };
 const COMMON_ERRORS = [401, 403, 404, 423, 429];
@@ -120,7 +194,7 @@ export function webhookRouteTable(): WebhookRoute[] {
       pathParams: [],
       query: [],
       status: 200,
-      response: Type.Object({ data: Type.Array(S.WebhookEndpoint) }),
+      response: Type.Object({ data: Type.Array(WebhookEndpointView) }),
       errors: [401, 403, 423, 429],
     },
     {
@@ -128,14 +202,14 @@ export function webhookRouteTable(): WebhookRoute[] {
       path: '/v1/webhooks',
       summary: 'Create a webhook endpoint',
       description:
-        'Answers the endpoint with its signing secret, shown only here. With `includeRecords: true` it needs `data:read` as well as `webhooks:write`.',
+        'Answers the endpoint with its signing secret, shown only here. With `includeRecords: true` it needs data scopes covering every group of the endpoint (`data:read` covers all) as well as `webhooks:write`.',
       scope: 'webhooks:write',
       managementWrite: true,
       pathParams: [],
       query: [],
-      body: S.CreateWebhookBody,
+      body: CreateWebhookBodyWithGroups,
       status: 201,
-      response: S.Single(S.CreatedWebhookEndpoint),
+      response: S.Single(CreatedWebhookEndpointView),
       errors: [400, 401, 403, 405, 409, 423, 429],
     },
     {
@@ -146,7 +220,7 @@ export function webhookRouteTable(): WebhookRoute[] {
       pathParams: [ID],
       query: [],
       status: 200,
-      response: S.Single(S.WebhookEndpoint),
+      response: S.Single(WebhookEndpointView),
       errors: COMMON_ERRORS,
     },
     {
@@ -154,14 +228,14 @@ export function webhookRouteTable(): WebhookRoute[] {
       path: '/v1/webhooks/:id',
       summary: 'Change a webhook endpoint',
       description:
-        'Changing the URL, `includeRecords`, collections or events cancels the deliveries queued under the old configuration and builds their range again under the new one. When the result sends records, a change of those fields or re-enabling needs `data:read` as well as `webhooks:write`.',
+        'Changing the URL, `includeRecords`, collections, groups or events cancels the deliveries queued under the old configuration and builds their range again under the new one. When the result sends records, a change of those fields or re-enabling needs data scopes covering every group of the endpoint as it is afterwards (`data:read` covers all) as well as `webhooks:write`.',
       scope: 'webhooks:write',
       managementWrite: true,
       pathParams: [ID],
       query: [],
-      body: S.PatchWebhookBody,
+      body: PatchWebhookBodyWithGroups,
       status: 200,
-      response: S.Single(S.WebhookEndpoint),
+      response: S.Single(WebhookEndpointView),
       errors: [400, ...COMMON_ERRORS, 405],
     },
     {
@@ -200,7 +274,7 @@ export function webhookRouteTable(): WebhookRoute[] {
       pathParams: [ID],
       query: [],
       status: 202,
-      response: S.Single(S.WebhookDelivery),
+      response: S.Single(WebhookDeliveryView),
       errors: COMMON_ERRORS,
     },
     {
@@ -208,7 +282,7 @@ export function webhookRouteTable(): WebhookRoute[] {
       path: '/v1/webhooks/:id/deliveries',
       summary: 'The delivery log',
       description:
-        'Newest first. Bodies and response excerpts only with `data:read`; bodies are kept for 7 days.',
+        "Newest first. Bodies and response excerpts only with data scopes covering the delivery's `groups`, and none while a change of what the user shares is being enforced; bodies are kept for 7 days.",
       scope: 'webhooks:read',
       pathParams: [ID],
       query: [
@@ -220,7 +294,7 @@ export function webhookRouteTable(): WebhookRoute[] {
         { name: 'cursor', kind: 'string', description: 'The `nextCursor` of the previous page' },
       ],
       status: 200,
-      response: S.Page(S.WebhookDelivery),
+      response: S.Page(WebhookDeliveryView),
       errors: [400, ...COMMON_ERRORS],
     },
     {
@@ -228,12 +302,12 @@ export function webhookRouteTable(): WebhookRoute[] {
       path: '/v1/webhooks/:id/deliveries/:deliveryId/retry',
       summary: 'Retry a delivery',
       description:
-        'Queues one more attempt with the same `webhook-id` and body. A delivery whose body holds records needs `data:read` too. `410 delivery_expired` once the body is gone, the configuration changed, the data was wiped or the Ready Score it names is hidden.',
+        'Queues one more attempt with the same `webhook-id` and body. A `records.changed` delivery (records or only ids) needs data scopes covering its `groups` too (`null`: `data:read`); events without data need `webhooks:write` alone. `410 delivery_expired` once the body is gone, the configuration changed, the data was wiped or the Ready Score it names is hidden; `423 data_deleting` while a change of what the user shares is being enforced.',
       scope: 'webhooks:write',
       pathParams: [ID, DELIVERY_ID],
       query: [],
       status: 202,
-      response: S.Single(S.WebhookDelivery),
+      response: S.Single(WebhookDeliveryView),
       errors: [...COMMON_ERRORS, 410],
     },
   ];
@@ -250,6 +324,7 @@ export function endpointView(e: WebhookEndpoint) {
     collections: e.collections === null ? null : [...e.collections],
     events: e.events === null ? null : [...e.events],
     includeRecords: e.includeRecords,
+    groups: e.groups === null ? null : [...e.groups],
     enabled: e.enabled,
     disabledReason: e.disabledReason,
     createdAt: e.createdAt,
@@ -261,11 +336,18 @@ export function endpointView(e: WebhookEndpoint) {
 
 /**
  * A delivery as the API shows it. The body and the response excerpt only when
- * `bodies` (the caller has `data:read` and no fence is up), and never for a delivery that names
- * the Ready Score while it is hidden (`scoreHidden`, read in the gate).
+ * `bodies` (the caller holds a data scope and no fence is up), when `access`
+ * (the caller's, from its scopes and what the user shares now; omitted: not
+ * checked) covers the delivery's groups (a body that needs full access only
+ * full access), and never for a delivery that names the Ready Score while it
+ * is hidden (`scoreHidden`, read in the gate).
  */
-export function deliveryView(d: WebhookDelivery, show: { bodies: boolean; scoreHidden: boolean }) {
-  const withBody = show.bodies && !(d.holdsScore && show.scoreHidden);
+export function deliveryView(
+  d: WebhookDelivery,
+  show: { bodies: boolean; scoreHidden: boolean; access?: GroupAccess | null },
+) {
+  const covered = show.access === undefined || accessCoversGroups(show.access, d.groups);
+  const withBody = show.bodies && covered && !(d.holdsScore && show.scoreHidden);
   let body: unknown = null;
   if (withBody && d.body !== null) {
     try {
@@ -281,6 +363,7 @@ export function deliveryView(d: WebhookDelivery, show: { bodies: boolean; scoreH
     status: d.status,
     attempts: d.attempts,
     holdsRecords: d.holdsRecords,
+    groups: d.groups === null ? null : [...d.groups],
     createdAt: d.createdAt,
     nextAttemptAt: d.nextAttemptAt,
     lastAttemptAt: d.lastAttemptAt,
@@ -372,24 +455,25 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
       await next();
     };
 
-  const hasDataRead = (p: P) => p.scopes.includes('data:read');
-
   /**
-   * Whether bodies may be shown: the caller has `data:read` and no fence is
-   * up. Run inside the send gate, so bounded: an error or no answer in time
-   * hides them.
+   * Whether bodies may be shown at all: the caller holds a data scope (which
+   * groups it covers is decided per delivery, see `deliveryView`), no fence
+   * of the server is up and the sharing fence is down. Run inside the send
+   * gate, so bounded: an error or no answer in time hides them.
    */
-  const showBodies = async (c: Context, p: P): Promise<boolean> => {
-    if (!hasDataRead(p)) return false;
+  const showBodies = async (c: Context, p: P, owner: WebhookOwner): Promise<boolean> => {
+    if (accessOfScopes(p.scopes) === null) return false;
     const redact = deps.redactBodies;
-    if (!redact) return true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
         Promise.resolve()
-          .then(() => redact(c, p))
+          .then(async () => {
+            if (redact && (await redact(c, p))) return false;
+            return !(await owner.engine.sharingFenced());
+          })
           .then(
-            (fenced) => !fenced,
+            (show) => show,
             () => false,
           ),
         new Promise<boolean>((resolve) => {
@@ -398,6 +482,22 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
       ]);
     } finally {
       clearTimeout(timer);
+    }
+  };
+
+  /**
+   * What a caller may see of logged bodies: its scopes intersected with what
+   * the user shares now, so a body that needs full access shows only with
+   * `data:read` while everything is shared. `null` (nothing) when the
+   * caller holds no data scope or the manifest cannot be read in time.
+   */
+  const viewAccess = async (p: P, owner: WebhookOwner): Promise<GroupAccess | null> => {
+    const granted = accessOfScopes(p.scopes);
+    if (granted === null) return null;
+    try {
+      return intersectAccess(granted, accessOfManifest(await owner.engine.sharing()));
+    } catch {
+      return null;
     }
   };
 
@@ -434,7 +534,7 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
     },
 
     'post /v1/webhooks': async ({ c, principal, owner, management }) => {
-      const body = await readBody<NewEndpointInput>(c, S.CreateWebhookBody);
+      const body = await readBody<NewEndpointInput>(c, CreateWebhookBodyWithGroups);
       const endpoint = newWebhookEndpoint({
         id: newId(),
         fields: body,
@@ -442,8 +542,13 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
         now: now(),
       });
       // The scope first: a caller who may not make this endpoint learns nothing about the URL.
-      if (changeNeedsDataRead(endpoint, { created: true }) && !hasDataRead(principal)) {
-        throw insufficient('an endpoint that sends records needs data:read as well');
+      if (
+        changeNeedsDataRead(endpoint, { created: true }) &&
+        !scopesCoverEndpoint(principal.scopes, endpoint)
+      ) {
+        throw insufficient(
+          'an endpoint that sends records needs data scopes covering its groups as well',
+        );
       }
       await checkTarget(body.url);
       await owner.engine.exclusive(async () => {
@@ -478,18 +583,25 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
 
     'patch /v1/webhooks/:id': async ({ c, principal, owner, management }) => {
       const id = c.req.param('id')!;
-      const patch = await readBody<EndpointPatch>(c, S.PatchWebhookBody);
+      const patch = await readBody<EndpointPatch>(c, PatchWebhookBodyWithGroups);
       // The scope first, against the endpoint as it is now (checked again in the gate).
       const preview = applyEndpointPatch(await endpointOr404(owner, id), patch, now()).next;
-      if (changeNeedsDataRead(preview, { patch }) && !hasDataRead(principal)) {
-        throw insufficient('changing an endpoint that sends records needs data:read as well');
+      if (
+        changeNeedsDataRead(preview, { patch }) &&
+        !scopesCoverEndpoint(principal.scopes, preview)
+      ) {
+        throw insufficient(
+          'changing an endpoint that sends records needs data scopes covering its groups as well',
+        );
       }
       if (patch.url !== undefined) await checkTarget(patch.url);
       const next = await owner.engine.exclusive(async () => {
         const current = await endpointOr404(owner, id);
         const { next } = applyEndpointPatch(current, patch, now());
-        if (changeNeedsDataRead(next, { patch }) && !hasDataRead(principal)) {
-          throw insufficient('changing an endpoint that sends records needs data:read as well');
+        if (changeNeedsDataRead(next, { patch }) && !scopesCoverEndpoint(principal.scopes, next)) {
+          throw insufficient(
+            'changing an endpoint that sends records needs data scopes covering its groups as well',
+          );
         }
         if (!(await management!.replaceEndpoint(next, current.configRevision))) {
           throw notFound('no such webhook endpoint');
@@ -535,8 +647,11 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
         if (!(await owner.store.queueDelivery(d))) throw notFound('no such webhook endpoint');
         const queued = await owner.store.getDelivery(d.id);
         if (!queued) throw notFound('no such webhook endpoint');
-        // A test names no score: nothing to hide.
-        return deliveryView(queued, { bodies: await showBodies(c, principal), scoreHidden: false });
+        // A test names no score and no group: nothing to hide but the whole body.
+        return deliveryView(queued, {
+          bodies: await showBodies(c, principal, owner),
+          scoreHidden: false,
+        });
       });
       return c.json({ data: view }, 202, NO_STORE);
     },
@@ -554,13 +669,14 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
       // in between, and the fence is asked after the rows were read.
       const answer = await owner.engine.shared(async () => {
         const page = await owner.store.listDeliveries(endpoint.id, { limit, after });
-        const bodies = await showBodies(c, principal);
+        const bodies = await showBodies(c, principal, owner);
         const scoreHidden =
           bodies && page.deliveries.some((d) => d.holdsScore)
             ? await owner.engine.scoreHidden()
             : false;
+        const access = bodies ? await viewAccess(principal, owner) : null;
         return {
-          data: page.deliveries.map((d) => deliveryView(d, { bodies, scoreHidden })),
+          data: page.deliveries.map((d) => deliveryView(d, { bodies, scoreHidden, access })),
           nextCursor: page.next ? encodePosition(page.next) : null,
         };
       });
@@ -570,16 +686,29 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
     'post /v1/webhooks/:id/deliveries/:deliveryId/retry': async ({ c, principal, owner }) => {
       const id = c.req.param('id')!;
       const deliveryId = c.req.param('deliveryId')!;
-      await endpointOr404(owner, id);
-      const found = await owner.store.getDelivery(deliveryId);
-      if (!found || found.endpointId !== id) throw notFound('no such delivery');
-      if (found.holdsRecords && !hasDataRead(principal)) {
-        throw insufficient('retrying a delivery that holds records needs data:read as well');
-      }
       const view = await owner.engine.exclusive(async () => {
         const endpoint = await endpointOr404(owner, id);
         const d = await owner.store.getDelivery(deliveryId);
-        if (!d) throw notFound('no such delivery');
+        if (!d || d.endpointId !== id) throw notFound('no such delivery');
+        // Decided on the delivery as stored, in the gate, before anything
+        // about its state is told: a `records.changed` body names records by
+        // id even when it holds none, so retrying one needs scopes covering
+        // its groups (one that needs full access: `data:read`). Events
+        // without data need `webhooks:write` alone.
+        if (d.eventType === 'records.changed' && !scopesCoverGroups(principal.scopes, d.groups)) {
+          throw insufficient(
+            'retrying a delivery with data needs data scopes covering its groups as well (data:read when they are null)',
+          );
+        }
+        // Checked in the gate: a fence raised after this read waits for this
+        // section (`drainUser`), and the purge then cancels what it queued.
+        if (await owner.engine.sharingFenced()) {
+          throw new ApiError(
+            423,
+            'data_deleting',
+            'a change of what is shared is being applied; retry later',
+          );
+        }
         if (d.body === null || d.status === 'cancelled') {
           throw deliveryExpired('the delivery body is no longer kept');
         }
@@ -603,8 +732,12 @@ export function createWebhookRoutes<P extends Principal>(deps: WebhookRoutesDeps
         // score delivery got this far only while the score is shown.
         const after = await owner.store.getDelivery(d.id);
         if (!after) throw notFound('no such delivery');
-        const bodies = await showBodies(c, principal);
-        return deliveryView(after, { bodies, scoreHidden: false });
+        const bodies = await showBodies(c, principal, owner);
+        return deliveryView(after, {
+          bodies,
+          scoreHidden: false,
+          access: bodies ? await viewAccess(principal, owner) : null,
+        });
       });
       return c.json({ data: view }, 202, NO_STORE);
     },
