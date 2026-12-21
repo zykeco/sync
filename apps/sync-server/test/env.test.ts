@@ -165,9 +165,53 @@ describe('loadEnv: REST data API', () => {
   it('parses name:secret pairs and trims blanks', () => {
     baseValid({ API_KEYS: ` grafana:${A} , backup.check-1:${B},, ` });
     assert.deepEqual(loadEnv().restApi?.apiKeys, [
-      { name: 'grafana', secret: A },
-      { name: 'backup.check-1', secret: B },
+      { name: 'grafana', secret: A, scopes: ['data:read'] },
+      { name: 'backup.check-1', secret: B, scopes: ['data:read'] },
     ]);
+  });
+
+  it('limits an entry with a third part to its groups, in group order', () => {
+    baseValid({ API_KEYS: `coach:${A}:activity|sleep, grafana:${B}` });
+    assert.deepEqual(loadEnv().restApi?.apiKeys, [
+      { name: 'coach', secret: A, scopes: ['data:read:sleep', 'data:read:activity'] },
+      { name: 'grafana', secret: B, scopes: ['data:read'] },
+    ]);
+  });
+
+  it('accepts every optional group, trims blanks and drops a repeated group', () => {
+    const groups = 'scores|heart|heart_rate_minute|sleep|stress|activity|body|logs|assessment';
+    baseValid({ API_KEYS: `all:${A}:${groups}, one:${B}: sleep | sleep ` });
+    assert.deepEqual(loadEnv().restApi?.apiKeys, [
+      {
+        name: 'all',
+        secret: A,
+        scopes: groups.split('|').map((g) => `data:read:${g}`),
+      },
+      { name: 'one', secret: B, scopes: ['data:read:sleep'] },
+    ]);
+  });
+
+  it('rejects an unknown group, basics and an empty group list, naming the entry', () => {
+    rejects(`coach:${A}:sleep|sleeep`, /entry coach: unknown group sleeep; use scores, /, A);
+    rejects(
+      `coach:${A}:basics`,
+      /entry coach: unknown group basics; .*basics is always included/,
+      A,
+    );
+    rejects(`coach:${A}:`, /entry coach: list the groups after the second colon/, A);
+    rejects(`coach:${A}:sleep||activity`, /entry coach: list the groups/, A);
+  });
+
+  it('never prints a secret written where the groups go', () => {
+    rejects(`coach:${A}:${B}`, /entry coach: unknown group; use /, B);
+  });
+
+  it('rejects an entry with more than three parts, without printing it', () => {
+    rejects(
+      `coach:${A}:sleep:activity`,
+      /entry 1 is not in the form name:secret or name:secret:groups/,
+      A,
+    );
   });
 
   it('ignores API_KEYS while the REST API is off', () => {
@@ -238,13 +282,12 @@ describe('loadEnv: REST data API', () => {
   it('accepts every RFC 6750 token character in a secret', () => {
     const secret = 'Az09-._~+/'.repeat(4) + '==';
     baseValid({ API_KEYS: `k:${secret}` });
-    assert.deepEqual(loadEnv().restApi?.apiKeys, [{ name: 'k', secret }]);
+    assert.deepEqual(loadEnv().restApi?.apiKeys, [{ name: 'k', secret, scopes: ['data:read'] }]);
   });
 
   it('rejects a secret that is not one header-safe token, without printing it', () => {
     const half = 'h'.repeat(20);
     for (const secret of [
-      `${half}:${half}`,
       `${half} ${half}`,
       `${half}\t${half}`,
       `${half}"${half}`,

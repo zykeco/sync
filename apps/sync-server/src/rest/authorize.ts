@@ -1,6 +1,12 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 
-import { apiErrorResponse, type Authorize, type Principal, type Scope } from '@zykeco/data-api';
+import {
+  apiErrorResponse,
+  hasScope,
+  type Authorize,
+  type Principal,
+  type Scope,
+} from '@zykeco/data-api';
 import type { ApiKey } from '../env.js';
 import { bearerToken } from '../routes/auth.js';
 
@@ -24,9 +30,12 @@ const digestOf = (value: string): Buffer => createHash('sha256').update(value, '
  * Resolves the caller of a `/v1` request on the self-hosted server: the single
  * owner, by a secret from the environment.
  *
- * - `WRITE_SECRET` and `READ_SECRET` hold `data:read`: the only scope that
- *   means anything here (the self-hosted server has no webhooks).
- * - Each `API_KEYS` entry holds `data:read`; its name is the `keyId`.
+ * - `WRITE_SECRET` and `READ_SECRET` hold `data:read` (every group; the
+ *   self-hosted server has no webhooks, so no webhook scope).
+ * - Each `API_KEYS` entry holds its own scopes: `data:read`, or one
+ *   `data:read:<group>` per group it lists; its name is the `keyId`. The read
+ *   layer limits every answer to those groups and the stored sharing policy.
+ *   Scopes are checked with `hasScope` (`data:read` is met by any data scope).
  *
  * The presented token is compared with every credential, each as a SHA-256
  * digest with `timingSafeEqual` and without stopping at the first match, so
@@ -41,7 +50,7 @@ export function createRestAuthorize(credentials: RestCredentials): Authorize<Pri
     { digest: digestOf(credentials.readSecret), scopes: ['data:read'] },
     ...credentials.apiKeys.map((key) => ({
       digest: digestOf(key.secret),
-      scopes: ['data:read'] as const,
+      scopes: key.scopes,
       keyId: key.name,
     })),
   ];
@@ -67,7 +76,7 @@ export function createRestAuthorize(credentials: RestCredentials): Authorize<Pri
         UNAUTHORIZED_HEADERS,
       );
     }
-    if (scope !== null && !match.scopes.includes(scope)) {
+    if (scope !== null && !hasScope(match.scopes, scope)) {
       return apiErrorResponse(
         403,
         'insufficient_scope',

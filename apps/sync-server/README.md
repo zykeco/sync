@@ -65,8 +65,13 @@ All sync endpoints (`/v1/sync`) take `Authorization: Bearer ${WRITE_SECRET}` and
 ### Health
 
 ```
-GET /v1/health  →  { ok: true }
+GET /v1/health  →  { ok: true, features: ["sharing", "scoped_keys"] }
 ```
+
+`features` lists what this server supports beyond the base sync protocol, so the app knows what it can
+promise: `sharing` (the [data sharing policy](#data-sharing), enforced on a change and on every write)
+and `scoped_keys` (`API_KEYS` entries and MCP connections limited to some groups). Older servers answer
+`{ ok: true }` only.
 
 ### Generic batch upsert
 
@@ -77,13 +82,22 @@ table keyed by `(collection, id)`; the domain shape lives entirely in an opaque 
 POST /v1/sync/{collection}/batch
 
 body:  { rows: RecordEnvelope[] }   // max 500
-reply: { stored: string[], serverNowMs: number }
+reply: { stored: string[], serverNowMs: number, filtered: number }
 ```
 
 A `RecordEnvelope` is `{ id: string, updatedAt: number, payloadVersion: number, payload: object, attachment?: object | null }`.
 Upserts by `(collection, id)` with a **last-write-wins** guard on `updatedAt`: older or equal
 writes are ignored and left out of `stored`. `attachment` holds an optional heavy secondary blob
 (e.g. an activity's heart-rate samples) and is excluded from list-style reads.
+
+Every batch is filtered by the stored [data sharing policy](#data-sharing) first: a row of a group the
+policy withholds is dropped, and withheld fields embedded in a shared row (the day's stress values on a
+sleep session while `stress` is off, an activity's heart-rate samples while `heart_rate_minute` is off)
+are stored as `null`. A dropped row is still acknowledged in `stored`, so the app's cursor moves;
+`filtered` counts the dropped and the stripped rows.
+
+While a sharing change or a wipe runs, batch and delete answer `423 { code: "data_deleting" }`; retry
+later.
 
 Known collections (anything else answers 404): `daily_metrics`, `weekly_metrics`, `sleep_sessions`,
 `user_timezones`, `user_profile`, `daily_stress_burden`, `heart_rate_minute`, `hr_zone_history`,
@@ -110,7 +124,43 @@ body:  { confirm: "wipe-all-data" }
 reply: { deleted: number, serverNowMs: number }
 ```
 
-Deletes every record across all collections (blobs untouched) and reports how many. The literal `confirm` string is enforced at the protocol layer.
+Deletes every record across all collections (blobs untouched) and reports how many. The literal `confirm` string is enforced at the protocol layer. The data sharing policy is kept. Answers `423 data_deleting` while a sharing change runs.
+
+### Data sharing
+
+The app decides which kinds of data (groups) it shares with this server. The server keeps that
+choice as its policy and enforces it: on a change, on every write, and on every read of the REST API
+and MCP.
+
+```
+GET /v1/sync/sharing
+reply: { manifest, revision }
+
+PUT /v1/sync/sharing
+body:  { manifest, baseRevision }
+reply: { manifest, revision }
+```
+
+Both take `Authorization: Bearer ${WRITE_SECRET}`. `manifest` is `{ v: 1, mode: "all" }` (everything,
+also groups a later version adds) or `{ v: 1, mode: "custom", groups: [...] }` with groups from
+`scores`, `heart`, `heart_rate_minute`, `sleep`, `stress`, `activity`, `body`, `logs`, `assessment`
+(`basics`, the profile, units and time zones, is always shared). Without a stored policy the answer is
+`{ manifest: { v: 1, mode: "all" }, revision: 0 }`.
+
+A `PUT` stores the new policy and, in the same write transaction, deletes every record of a withheld
+group and sets withheld embedded fields to `null` (the change feed reports both). It checks the whole
+policy, not the difference to the previous one, so it also removes data that reached the server before
+it enforced anything. A widening deletes nothing; the app then sends the newly shared data.
+
+| Answer                                              | When                                                                                                                               |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `200 { manifest, revision }`                        | The change is stored and enforced (revision + 1), or the manifest equals the stored one (no change, whatever `baseRevision` says). |
+| `409 { code: "sharing_conflict", message, policy }` | `baseRevision` is not the stored revision; nothing changed, `policy` is the stored one.                                            |
+| `400 bad_request`                                   | The body is not `{ manifest, baseRevision }`. Unknown group names are dropped.                                                     |
+| `423 data_deleting`                                 | A wipe or another sharing change is running.                                                                                       |
+| `429 rate_limited`                                  | More than 30 changes in an hour (`Retry-After` says when to retry).                                                                |
+
+The policy lives next to the change feed state, outside the records, so a wipe keeps it.
 
 Every accepted write, delete and wipe also updates the store's change feed, which the REST API's
 `/v1/data/changes` reads: a skipped stale write does not appear in it, a delete leaves a tombstone
@@ -126,37 +176,46 @@ synced records; it never writes.
 | Path                   | Auth             | Purpose                                                                                                                   |
 | ---------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `GET /v1/openapi.json` | none             | The OpenAPI 3.1 document of every endpoint (server URL: `PUBLIC_URL` if set).                                             |
-| `GET /v1/whoami`       | any valid secret | `{ server: "self-hosted", scopes, keyId? }`                                                                               |
+| `GET /v1/whoami`       | any valid secret | `{ server: "self-hosted", scopes, keyId?, sharing }`                                                                      |
 | `GET /v1/data/*`       | `data:read`      | Typed resources (daily metrics, sleep, activities, heart rate, …), raw records, and the change feed (`/v1/data/changes`). |
 
 Read the OpenAPI document for the full list. Lists are cursor-paginated (`limit` up to 1000,
 `nextCursor`), errors are `{ code, message, details? }` with the HTTP status, and every answer is
 `Cache-Control: no-store`. A hidden Ready Score (the user's display preference) never leaves any
-endpoint. There are no webhooks on the self-hosted server (a Zyke Cloud feature): `/v1/webhooks`
+endpoint, and neither does data of a group the [data sharing policy](#data-sharing) withholds: a typed
+resource of such a group answers `403 not_shared`, one outside the key's groups `403
+insufficient_scope`, and mixed resources (daily metrics, raw records, the change feed) leave those
+records out and list the groups in `meta.withheld`. `sharing` in `/v1/whoami` and
+`/v1/data/collections` says what is shared and what the caller may read. There are no webhooks on the self-hosted server (a Zyke Cloud feature): `/v1/webhooks`
 is not mounted.
 
 ### Credentials
 
 Send exactly `Authorization: Bearer <secret>`: one token and nothing after it (the sync routes read the header the same way). MCP OAuth tokens are not accepted here. The self-hosted server has no webhooks, so no credential holds a webhook scope.
 
-| Secret              | Scopes      | `keyId` in `/v1/whoami` |
-| ------------------- | ----------- | ----------------------- |
-| `READ_SECRET`       | `data:read` | none                    |
-| `WRITE_SECRET`      | `data:read` | none                    |
-| an `API_KEYS` entry | `data:read` | the entry's name        |
+| Secret                       | Scopes                             | `keyId` in `/v1/whoami` |
+| ---------------------------- | ---------------------------------- | ----------------------- |
+| `READ_SECRET`                | `data:read`                        | none                    |
+| `WRITE_SECRET`               | `data:read`                        | none                    |
+| an `API_KEYS` entry          | `data:read`                        | the entry's name        |
+| an `API_KEYS` entry + groups | `data:read:<group>`, one per group | the entry's name        |
+
+`data:read` reads every group, also groups a later version adds; `data:read:<group>` reads that group
+and `basics`. A key never reads more than the data sharing policy shares.
 
 `API_KEYS` gives each integration its own read-only key, so you can hand one out and revoke it by
-removing its entry (then restart). The keys work only on `/v1/whoami` and `/v1/data/*`: never on
+removing its entry (then restart). Add a third part to limit a key to some groups:
+`name:secret:sleep|activity` reads sleep and activities (and `basics`) only. The keys work only on `/v1/whoami` and `/v1/data/*`: never on
 `/v1/sync` and never on the MCP server. Secrets are compared in constant time and never logged.
 
-| Var                | Default | Purpose                                                                                                                                                                                                                                                                                                                                                          |
-| ------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `REST_API_ENABLED` | `true`  | `true` or `false` (any case; unset or empty means `true`). `false` leaves `/v1/data`, `/v1/whoami` and `/v1/openapi.json` unmounted (they answer 404); `/v1/sync`, `/v1/health` and MCP are unaffected. Any other value stops the server at startup.                                                                                                             |
-| `API_KEYS`         | _empty_ | Extra read-only keys: `name:secret` pairs, comma separated. Names are 1 to 64 of `A-Z a-z 0-9 _ . -` and unique; each secret is one bearer token (`A-Z a-z 0-9 - . _ ~ + /`, optionally ending in `=`, no spaces), at least 32 characters, unique, and differs from `READ_SECRET`, `WRITE_SECRET` and `MCP_TOKEN_SECRET`. The server refuses to start otherwise. |
+| Var                | Default | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `REST_API_ENABLED` | `true`  | `true` or `false` (any case; unset or empty means `true`). `false` leaves `/v1/data`, `/v1/whoami` and `/v1/openapi.json` unmounted (they answer 404); `/v1/sync`, `/v1/health` and MCP are unaffected. Any other value stops the server at startup.                                                                                                                                                                                                                                                                                                                                                                          |
+| `API_KEYS`         | _empty_ | Extra read-only keys, comma separated: `name:secret` (every group) or `name:secret:groups` with the groups separated by `\|` (`scores`, `heart`, `heart_rate_minute`, `sleep`, `stress`, `activity`, `body`, `logs`, `assessment`; `basics` is always included and not listed). Names are 1 to 64 of `A-Z a-z 0-9 _ . -` and unique; each secret is one bearer token (`A-Z a-z 0-9 - . _ ~ + /`, optionally ending in `=`, no spaces), at least 32 characters, unique, and differs from `READ_SECRET`, `WRITE_SECRET` and `MCP_TOKEN_SECRET`. The server refuses to start otherwise, naming the entry (an unknown group too). |
 
 ```bash
-# Generate one secret per key, then put the pairs into .env as API_KEYS=name:secret,name:secret
-echo "API_KEYS=grafana:$(openssl rand -hex 32),backup-check:$(openssl rand -hex 32)" >> .env
+# Generate one secret per key, then put the entries into .env as API_KEYS=name:secret,name:secret:groups
+echo "API_KEYS=grafana:$(openssl rand -hex 32),coach:$(openssl rand -hex 32):sleep|activity" >> .env
 ```
 
 ### Verify it
@@ -168,9 +227,9 @@ KEY='paste an API_KEYS secret or READ_SECRET here'
 # The API is mounted (no credential needed):
 curl -s $HOST/v1/openapi.json | head -c 200
 
-# The key is accepted and holds data:read:
+# The key is accepted and holds data:read (a key with groups: data:read:<group> each):
 curl -s -H "Authorization: Bearer $KEY" $HOST/v1/whoami
-# -> {"server":"self-hosted","scopes":["data:read"],"keyId":"grafana"}
+# -> {"server":"self-hosted","scopes":["data:read"],"keyId":"grafana","sharing":{...}}
 
 # Read data:
 curl -s -H "Authorization: Bearer $KEY" "$HOST/v1/data/collections"
@@ -237,10 +296,22 @@ When `PUBLIC_URL` is set, it always wins. Without it, the server falls back to `
    - Fetch the discovery doc at `/.well-known/oauth-authorization-server`.
    - Self-register via `POST /mcp/register`.
    - Open a new tab to `https://YOUR_HOST/mcp/authorize?...`.
-5. **On the consent screen:** verify the "Redirects to" line shows `https://claude.ai/api/mcp/auth_callback`. Paste your `READ_SECRET` into the form and click **Authorize**.
+5. **On the consent screen:** verify the "Redirects to" line shows `https://claude.ai/api/mcp/auth_callback`. Paste your `READ_SECRET` into the form, check the groups the client may read, and click **Authorize**.
 6. **You're done.** Claude.ai redirects back, exchanges the code for a bearer token, and the connector goes online. The read tools (`query_collection`, `list_daily_metrics`, `list_sleep_sessions`, `list_activities`, `list_log_entries`, `list_assessments`, `get_activity`, `get_user_profile`, …) become available in the chat tool picker.
 
 Claude Desktop's "Add custom connector" flow is identical — same form, same URL.
+
+#### Which data a connection reads
+
+The consent screen lists the groups of your data. Groups your data sharing policy does not share are
+shown disabled (they are not on the server). The groups you check are signed into the connection's
+access and refresh tokens (`scope`, e.g. `data:read:sleep data:read:activity`; with every group checked
+`data:read`, which includes groups added later), and a refresh keeps them. The connection then sees
+only the tools of those groups, `query_collection` offers only their collections, and its instructions
+name what it cannot read. To change a connection's groups, connect it again; to revoke every
+connection at once, rotate `MCP_TOKEN_SECRET`. Tokens issued before groups existed, and
+`client_credentials` tokens (they hold the read secret), read everything the policy shares. The token
+response carries `scope`, and the discovery documents list `scopes_supported`.
 
 #### What if Claude.ai shows a 404 at `/authorize`?
 
