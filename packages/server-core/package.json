@@ -1,6 +1,6 @@
 {
   "name": "@zykeco/server-core",
-  "version": "0.23.0",
+  "version": "0.24.0",
   "description": "Storage interfaces and shared server-side primitives for Zyke sync servers.",
   "keywords": [
     "zyke",
@@ -44,6 +44,6 @@
     "release": "npm publish"
   },
   "dependencies": {
-    "@zykeco/sync-protocol": "^0.23.0"
+    "@zykeco/sync-protocol": "^0.24.0"
   }
 }
