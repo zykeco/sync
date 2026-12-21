@@ -16,7 +16,12 @@ import {
   type SharingManifest,
 } from '@zykeco/sync-protocol';
 
-import { CHANGE_FEED_MIGRATION } from '../src/change-feed.ts';
+import {
+  CHANGE_FEED_INSTALL,
+  CHANGE_FEED_MIGRATION,
+  CHANGE_FEED_TABLES,
+  CHANGE_FEED_UPGRADE_V2,
+} from '../src/change-feed.ts';
 import {
   enforceSharing,
   filterBatchForSharing,
@@ -29,7 +34,7 @@ import {
 type Value = string | number | bigint | null;
 
 /** A `records` store on node:sqlite, with the change feed, behind a libsql-style `batch`. */
-function createStore() {
+function createStore(migration: readonly string[] = CHANGE_FEED_MIGRATION) {
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE records (
     collection text NOT NULL,
@@ -41,7 +46,7 @@ function createStore() {
     synced_at integer DEFAULT 0 NOT NULL,
     PRIMARY KEY (collection, id)
   )`);
-  for (const sql of CHANGE_FEED_MIGRATION) db.exec(sql);
+  for (const sql of migration) db.exec(sql);
   const client = {
     async batch(statements: SharingStatement[], _mode: 'write') {
       db.exec('BEGIN');
@@ -157,6 +162,102 @@ describe('metric key SQL', () => {
       [
         ['rhr:2026-12-01', 'heart'],
         ['stress_level:2026-12-01', 'stress'],
+      ],
+    );
+  });
+});
+
+describe('tombstone metric keys (change feed version 2)', () => {
+  const tombstoneGroup = metricKeyGroupSql(
+    metricKeySql({ payload: 'NULL', metricKey: 'metric_key' }),
+  );
+
+  it("keeps the deleted row's key, so a tombstone has the group its row had", () => {
+    const store = createStore();
+    let n = 0;
+    let int = 0;
+    for (const key of metricKeyCorpus()) {
+      for (const c of [
+        { id: `${key}:2026-12-01`, payload: { metricKey: key } },
+        { id: `${key}:2026-12-01`, payload: {} },
+        { id: 'other:2026-12-01', payload: { metricKey: key } },
+        { id: null, payload: { metricKey: key } },
+        { id: null, payload: { metricKey: 7 } },
+      ]) {
+        n++;
+        store.put('daily_metrics', c.id === null ? ++int : `${c.id}#${n}`, c.payload);
+      }
+    }
+    store.put('daily_metrics', 'no-colon', {});
+    store.put('daily_metrics', 999_999, {});
+    const expected = new Map(
+      store
+        .all('SELECT id, payload FROM records')
+        .map((r) => [
+          String(r.id),
+          groupOfRecord(
+            'daily_metrics',
+            typeof r.id === 'string' ? r.id : Number(r.id),
+            JSON.parse(String(r.payload)),
+          ),
+        ]),
+    );
+    store.db.exec('DELETE FROM records');
+    const rows = store.all(`SELECT id, metric_key, ${tombstoneGroup} AS g FROM record_tombstones`);
+    assert.equal(rows.length, expected.size);
+    for (const row of rows) {
+      assert.notEqual(row.metric_key, null, 'a version 2 tombstone always has a key column value');
+      assert.equal(row.g, expected.get(String(row.id)), String(row.id));
+    }
+    // Integer ids of the old app: the key came from the payload.
+    const legacy = store.all(
+      `SELECT metric_key, ${tombstoneGroup} AS g FROM record_tombstones WHERE id = 1`,
+    );
+    assert.deepEqual(
+      legacy.map((r) => [r.metric_key, r.g]),
+      [['unknown_key', null]],
+    );
+  });
+
+  it('writes an empty key for a row that names none, and never fails a delete on its payload', () => {
+    const store = createStore();
+    store.put('daily_metrics', 41, {});
+    store.db
+      .prepare(
+        "INSERT INTO records (collection, id, updated_at, payload) VALUES ('daily_metrics', 'stress_level:2026-12-02', 1, 'not json')",
+      )
+      .run();
+    store.db.exec('DELETE FROM records');
+    const rows = store.all(
+      `SELECT id, metric_key, ${tombstoneGroup} AS g FROM record_tombstones ORDER BY change_seq`,
+    );
+    assert.deepEqual(
+      rows.map((r) => [typeof r.id === 'string' ? r.id : Number(r.id), r.metric_key, r.g]),
+      [
+        [41, '', null],
+        ['stress_level:2026-12-02', 'stress_level', 'stress'],
+      ],
+    );
+  });
+
+  it('upgrades a version 1 store in place: old tombstones keep no key, new ones get theirs', () => {
+    const store = createStore([...CHANGE_FEED_TABLES, ...CHANGE_FEED_INSTALL]);
+    store.put('daily_metrics', 1, { metricKey: 'stress_level' });
+    store.put('daily_metrics', 'rhr:2026-12-01', { metricKey: 'rhr' });
+    store.put('daily_metrics', 2, { metricKey: 'stress_level' });
+    store.db.exec("DELETE FROM records WHERE id IN (1, 'rhr:2026-12-01')");
+    for (const sql of CHANGE_FEED_UPGRADE_V2) store.db.exec(sql);
+    store.db.exec('DELETE FROM records WHERE id = 2');
+    const rows = store.all(
+      `SELECT id, metric_key, ${tombstoneGroup} AS g FROM record_tombstones ORDER BY change_seq`,
+    );
+    assert.deepEqual(
+      rows.map((r) => [typeof r.id === 'string' ? r.id : Number(r.id), r.metric_key, r.g]),
+      [
+        // Written before the upgrade: the id decides, an integer id names no group.
+        [1, null, null],
+        ['rhr:2026-12-01', null, 'heart'],
+        [2, 'stress_level', 'stress'],
       ],
     );
   });

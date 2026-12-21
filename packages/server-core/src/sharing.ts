@@ -36,6 +36,13 @@ export interface SharingColumns {
   id?: string;
   /** Default `payload`; pass `NULL` for a table without one (tombstones): the id decides alone. */
   payload?: string;
+  /**
+   * A column that stores the metric key itself (`record_tombstones.metric_key`):
+   * when not NULL it decides, `''` meaning the row named no key; when NULL
+   * (a tombstone written before the column existed) the payload and the id
+   * decide as without it. Default: none.
+   */
+  metricKey?: string;
 }
 
 const LITERAL = /^[a-z0-9_]+$/;
@@ -60,7 +67,8 @@ function ruleOf(rules: SharingRules, collection: string): CollectionRule | undef
 /**
  * The metric key of a record as SQL: the payload's `metricKey` when it is
  * text, else the text id up to its last `:` (`hrv_rmssd_7d:2026-12-01`), else
- * NULL. Mirrors `groupOfRecord` and `metricKeyOfRecordId`.
+ * NULL. Mirrors `groupOfRecord` and `metricKeyOfRecordId`. With
+ * `cols.metricKey`, a stored key comes first (see {@link SharingColumns}).
  */
 export function metricKeySql(cols: SharingColumns = {}): string {
   const id = cols.id ?? 'id';
@@ -71,11 +79,14 @@ export function metricKeySql(cols: SharingColumns = {}): string {
   const fromId =
     `CASE WHEN typeof(${id}) = 'text' AND length(${head}) > 1 ` +
     `THEN substr(${head}, 1, length(${head}) - 1) END`;
-  if (payload.trim().toUpperCase() === 'NULL') return `(${fromId})`;
-  return (
-    `(CASE WHEN json_type(${payload}, '$.metricKey') = 'text' ` +
-    `THEN json_extract(${payload}, '$.metricKey') ELSE ${fromId} END)`
-  );
+  const derived =
+    payload.trim().toUpperCase() === 'NULL'
+      ? `(${fromId})`
+      : `(CASE WHEN json_type(${payload}, '$.metricKey') = 'text' ` +
+        `THEN json_extract(${payload}, '$.metricKey') ELSE ${fromId} END)`;
+  if (cols.metricKey === undefined) return derived;
+  const stored = cols.metricKey;
+  return `(CASE WHEN ${stored} IS NULL THEN ${derived} ELSE nullif(${stored}, '') END)`;
 }
 
 /**

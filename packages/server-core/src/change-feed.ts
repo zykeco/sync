@@ -27,10 +27,18 @@
  * - Tombstones older than the retention are pruned; `pruned_through` then tells
  *   a reader whose cursor is older than the oldest kept tombstone that it may
  *   have missed deletions and must start over.
+ * - Since version 2 a tombstone keeps the metric key of the deleted row
+ *   (`metric_key`), so a reader limited by data sharing can be told the
+ *   deletions of the metric groups it may see, and only those, even for rows
+ *   whose id names no key (the old app's integer ids). See
+ *   {@link CHANGE_FEED_UPGRADE_V2}.
  */
 
-/** Version of the change feed DDL, for servers that apply it at runtime. */
-export const CHANGE_FEED_SCHEMA_VERSION = 1;
+/**
+ * Version of the change feed DDL, for servers that apply it at runtime. A store
+ * of version 1 is upgraded with {@link CHANGE_FEED_UPGRADE_V2}.
+ */
+export const CHANGE_FEED_SCHEMA_VERSION = 2;
 
 /** `store_meta` keys. */
 export const STORE_META_CHANGE_SEQ = 'change_seq';
@@ -55,9 +63,10 @@ const NEXT_SEQ_SQL = `UPDATE store_meta SET value = value + 1 WHERE key = '${STO
 const CURRENT_SEQ_SQL = `(SELECT value FROM store_meta WHERE key = '${STORE_META_CHANGE_SEQ}')`;
 
 /**
- * The tables, column and indexes of the change feed. A server whose schema is
- * managed by Drizzle declares these in its schema and lets drizzle-kit
- * generate them; it must produce the same structure.
+ * The tables, column and indexes of the change feed, version 1 (version 2
+ * adds {@link CHANGE_FEED_V2_TABLES}). A server whose schema is managed by
+ * Drizzle declares these in its schema and lets drizzle-kit generate them; it
+ * must produce the same structure.
  */
 export const CHANGE_FEED_TABLES: readonly string[] = [
   'ALTER TABLE records ADD COLUMN change_seq integer DEFAULT 0 NOT NULL',
@@ -78,7 +87,8 @@ export const CHANGE_FEED_TABLES: readonly string[] = [
 
 /**
  * Seeds `store_meta`, gives existing rows a sequence in the order they were
- * received, and installs the triggers. Runs after `CHANGE_FEED_TABLES`; a
+ * received, and installs the triggers of version 1 (version 2 replaces the
+ * delete trigger, {@link CHANGE_FEED_V2_INSTALL}). Runs after `CHANGE_FEED_TABLES`; a
  * Drizzle-managed server appends these statements verbatim to the migration
  * drizzle-kit generated for the tables.
  */
@@ -115,10 +125,72 @@ BEGIN
 END`,
 ];
 
+/**
+ * The metric key of the deleted row (`OLD`) as SQL, mirroring `metricKeySql`
+ * of `sharing.ts` and `groupOfRecord`: the payload's `metricKey` when it is
+ * text, else the text id up to its last `:`, else `''` (the row names no key).
+ * Never NULL, so NULL in `record_tombstones.metric_key` means only one thing:
+ * the tombstone was written before version 2. A payload that is not valid JSON
+ * falls back to the id instead of failing the delete.
+ */
+const OLD_ID_HEAD_SQL = "rtrim(OLD.id, replace(OLD.id, ':', ''))";
+const OLD_METRIC_KEY_SQL = `coalesce(
+    CASE WHEN json_valid(OLD.payload) THEN
+      CASE WHEN json_type(OLD.payload, '$.metricKey') = 'text'
+      THEN json_extract(OLD.payload, '$.metricKey') END
+    END,
+    CASE WHEN typeof(OLD.id) = 'text' AND length(${OLD_ID_HEAD_SQL}) > 1
+    THEN substr(${OLD_ID_HEAD_SQL}, 1, length(${OLD_ID_HEAD_SQL}) - 1) END,
+    ''
+  )`;
+
+/**
+ * Version 2, the column: `record_tombstones.metric_key`. A server whose schema
+ * is managed by Drizzle declares it in its schema and lets drizzle-kit
+ * generate it.
+ */
+export const CHANGE_FEED_V2_TABLES: readonly string[] = [
+  'ALTER TABLE record_tombstones ADD COLUMN metric_key text',
+];
+
+/**
+ * Version 2, the trigger: the delete trigger also writes the deleted row's
+ * metric key. Runs after {@link CHANGE_FEED_V2_TABLES}; a Drizzle-managed
+ * server appends these statements verbatim to the migration drizzle-kit
+ * generated for the column.
+ */
+export const CHANGE_FEED_V2_INSTALL: readonly string[] = [
+  'DROP TRIGGER IF EXISTS records_change_feed_delete',
+  `CREATE TRIGGER records_change_feed_delete AFTER DELETE ON records
+WHEN NOT EXISTS (SELECT 1 FROM store_meta WHERE key = '${STORE_META_WIPING}')
+BEGIN
+  ${NEXT_SEQ_SQL};
+  INSERT OR REPLACE INTO record_tombstones (collection, id, change_seq, deleted_at, metric_key)
+  VALUES (OLD.collection, OLD.id, ${CURRENT_SEQ_SQL}, ${NOW_MS_SQL}, ${OLD_METRIC_KEY_SQL});
+END`,
+];
+
+/**
+ * Upgrades a store of version 1 (`CHANGE_FEED_TABLES` and
+ * `CHANGE_FEED_INSTALL` alone) to version 2, in one transaction. Not
+ * idempotent (`ADD COLUMN`): run it once, when `record_tombstones` has no
+ * `metric_key` column, and before any change feed read or webhook dispatch on
+ * the store (the data API's change feed and dispatcher select the column, so
+ * they fail on a version 1 store, full access included). Tombstones written
+ * before keep `metric_key` NULL: their key is gone with the row, so a reader
+ * limited to some groups is told of them only when the id names a key (the
+ * data API's change feed).
+ */
+export const CHANGE_FEED_UPGRADE_V2: readonly string[] = [
+  ...CHANGE_FEED_V2_TABLES,
+  ...CHANGE_FEED_V2_INSTALL,
+];
+
 /** Everything a store without a change feed needs, in order, in one transaction. */
 export const CHANGE_FEED_MIGRATION: readonly string[] = [
   ...CHANGE_FEED_TABLES,
   ...CHANGE_FEED_INSTALL,
+  ...CHANGE_FEED_UPGRADE_V2,
 ];
 
 /** Run before the store's `DELETE FROM records` of a wipe, in the same transaction. */
